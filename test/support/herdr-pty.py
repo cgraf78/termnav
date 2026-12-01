@@ -30,10 +30,16 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         executable = shutil.which(tool)
         assert executable is not None, f"fixture requires {tool}"
         (fixture_bin / tool).symlink_to(executable)
+    # Do not pick up a Git launcher that expects libraries from the live home.
+    system_git = shutil.which("git", path=os.defpath)
+    assert system_git is not None, "fixture requires system git"
+    (fixture_bin / "git").symlink_to(system_git)
     env = {
         "PATH": str(fixture_bin),
         "TERM": "xterm-256color",
         "SHELL": "/bin/bash",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
     }
     for key, leaf in (
         ("HOME", "home"),
@@ -170,7 +176,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         return layout()["focused_pane_id"]
 
     def tab_labels():
-        return [tab["label"] for tab in api("tab", "list")["tabs"]]
+        return [tab["label"] for tab in api("tab", "list", "--workspace", "w1")["tabs"]]
 
     def split_from(source, direction):
         snapshot = layout()
@@ -195,10 +201,10 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", clients[client][1])
 
     def wait_for_pane_input(client: int, pane: str, marker: str) -> None:
-        """Wait for asynchronous popup teardown to return input to this pane."""
+        """Prove the client sends input to the expected pane's shell."""
         prefix, suffix = marker.rsplit("-", 1)
-        # If a probe still reaches the closing popup, it is harmless and
-        # doesn't satisfy the test. Split the marker so the echo can't pass it.
+        # A probe can reach the previous pane or a closing popup before the
+        # UI catches up. Split the marker so echo alone cannot pass the test.
         command = f"printf '{prefix}-%s\\n' {suffix}\r".encode()
         probe_after = 0.0
 
@@ -211,7 +217,11 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
                 probe_after = time.monotonic() + 0.12
             return False
 
-        wait(f"input returns to the source pane after {marker}", probe)
+        wait(f"pane {pane} receives {marker} from its client", probe)
+
+    def git(checkout: Path, *args: str) -> bytes:
+        """Run Git with an isolated config and no network in the fixture repo."""
+        return subprocess.check_output(["git", *args], env=env, cwd=checkout, timeout=3)
 
     subprocess.run(command + ["config", "check"], env=env, cwd=root, timeout=2, check=True)
     server = subprocess.Popen(
@@ -369,8 +379,98 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
             "tab rename affects the selected tab only",
             lambda: tab_labels() == ["Renamed", "Other-tab", "Third-tab"],
         )
+        checkout = root / "checkout"
+        checkout.mkdir()
+        linked = root / "linked-checkout"
+        git(checkout, "init", "-q", "-b", "main")
+        git(
+            checkout,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+            "--allow-empty",
+        )
+        git(checkout, "worktree", "add", "-qb", "fixture-branch", str(linked))
+        worktrees = git(checkout, "worktree", "list", "--porcelain")
+        branches = git(checkout, "show-ref", "--heads")
+        project = api("workspace", "create", "--cwd", str(checkout), "--no-focus")
+        project_pane = project["root_pane"]["pane_id"]
+        third_tab = next(
+            tab["tab_id"]
+            for tab in api("tab", "list", "--workspace", "w1")["tabs"]
+            if tab["label"] == "Third-tab"
+        )
+        third = next(
+            pane["pane_id"] for pane in api("pane", "list")["panes"] if pane["tab_id"] == third_tab
+        )
+        # Only report state on fixture shells. Cycling should navigate to
+        # already running panes, not launch an agent or make a model request.
+        for pane, agent, state in (
+            (right, "Codex", "working"),
+            (third, "Claude", "idle"),
+            (project_pane, "Gemini", "blocked"),
+        ):
+            api(
+                "pane",
+                "report-agent",
+                pane,
+                "--source",
+                "fixture",
+                "--agent",
+                agent,
+                "--state",
+                state,
+                raw=True,
+            )
+        clients[first][1].clear()
         os.write(first, b"\x02\x01")
-        wait("prefix Ctrl+A opens Go To", lambda: b" Go to " in clients[first][1])
+        wait("prefix Ctrl+A opens Go To", lambda: b"Go to" in rendered_text(first))
+        os.write(first, b"\x1b")
+        clients[first][1].clear()
+        os.write(first, b"\x023")
+        wait_for_pane_input(first, third, "TN-AGENT-START")
+        for key, pane, marker in (
+            (b"\x1b[1;2C", project_pane, "TN-AGENT-WORKSPACE"),
+            (b"\x1b[1;2C", right, "TN-AGENT-NEXTWRAP"),
+            (b"\x1b[1;2C", third, "TN-AGENT-NEXTAB"),
+            (b"\x1b[1;2D", right, "TN-AGENT-PREVIOUS"),
+            (b"\x1b[1;2D", project_pane, "TN-AGENT-PREVWRAP"),
+        ):
+            os.write(first, b"\x02" + key)
+            wait_for_pane_input(first, pane, marker)
+
+        clients[first][1].clear()
+        os.write(first, b"\x02\x1b[111:79;2u")
+        wait(
+            "prefix Shift+O offers the existing checkout",
+            lambda: b"fixture-branch" in rendered_text(first),
+        )
+        os.write(first, b"\x1b")
+        wait_for_pane_input(first, project_pane, "TN-WORKTREE-CANCEL")
+        assert git(checkout, "worktree", "list", "--porcelain") == worktrees
+        clients[first][1].clear()
+        os.write(first, b"\x02\x1b[111:79;2u")
+        wait("existing checkout chooser reopens", lambda: b"fixture-branch" in rendered_text(first))
+        os.write(first, b"/fixture-branch\r")
+
+        def worktree_pane() -> str:
+            workspace = next(
+                row
+                for row in api("workspace", "list")["workspaces"]
+                if row.get("worktree", {}).get("checkout_path") == str(linked)
+            )
+            [pane] = api("pane", "list", "--workspace", workspace["workspace_id"])["panes"]
+            return pane["pane_id"] if pane.get("foreground_cwd") == str(linked) else ""
+
+        wait("open worktree starts a pane in the exact linked checkout", worktree_pane)
+        wait_for_pane_input(first, worktree_pane(), "TN-WORKTREE-OPEN")
+        assert git(checkout, "worktree", "list", "--porcelain") == worktrees
+        assert git(checkout, "show-ref", "--heads") == branches
+        wait_for_pane_input(second, "w1:p2", "TN-SECOND-INDEPENDENT")
         os.write(second, b"\x02d")
         expect_detached(second)
         assert tab_labels() == ["Renamed", "Other-tab", "Third-tab"]

@@ -7,6 +7,11 @@ rename_tab = ["prefix+,", "prefix+shift+t"]
 detach = ["prefix+d", "prefix+q"]
 goto = "prefix+ctrl+a"
 new_worktree = "prefix+alt+g"
+open_worktree = "prefix+shift+o"
+
+# Move between already running agents without taking over the tab keys.
+previous_agent = "prefix+shift+left"
+next_agent = "prefix+shift+right"
 
 # Scope reordering to Herdr's prefix so it never steals WezTerm's shortcut.
 move_tab_previous = "prefix+{"
