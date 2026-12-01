@@ -110,6 +110,15 @@ which names the terminal for a request that reaches it without a tmux client
 in place of the controlling terminal; the Neovim adapter passes its editor's
 stderr terminal there, because Neovim's TUI runs the editor in a session
 without one.
+.IP
+.BR --herdr-key " and " --herdr-pane
+select the optional Herdr TUI adapter for
+.BR pane-select .
+The first forwards to a foreground Vim or Neovim, or focuses a neighbor of
+the captured Herdr pane. The second hands an editor edge to its own pane.
+They verify the local Herdr socket and never fall back to tmux or the outer
+terminal. Other actions decline. Do not combine either with tmux, TTY, or
+continuation options.
 .TP
 .B relay send
 Uses pane-select, tab-select, and tab-move with their navigation directions and

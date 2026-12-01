@@ -561,6 +561,42 @@ mode. Likewise a remote tmux whose configuration lacks the `user-keys[14]`
 entry passes the raw trigger to its pane's application. No `ready` follows in
 either case, so WezTerm sends nothing else and the arm expires.
 
+## Herdr pane navigation
+
+The optional [Herdr example](../examples/herdr.toml) uses the public Unix
+socket API tested with Herdr TUI 0.9.5. Termnav and its Neovim adapter must be
+from the same release. Put Termnav on the login shell's PATH or use an
+absolute executable path in your config. A shell keybinding invokes
+`termnav navigate --herdr-key pane-select DIRECTION`. It verifies the
+server-launched key source and uses Herdr's captured active pane ID. When Vim
+or Neovim owns the foreground, it forwards the original key to the editor.
+Neovim keeps local splits first. At its edge it invokes
+`termnav navigate --herdr-pane pane-select DIRECTION`, verifying that it
+belongs to the named pane. No neighbor is a decline (exit 3). A missing,
+stale, or unverifiable context is an error (exit 1), never a fallback to an
+inherited tmux pane or another client.
+
+The example also maps prefix then `"` to split below and prefix then `%` to
+split right. These are Herdr's native split actions and do not invoke Termnav.
+
+Herdr pane focus is shared by clients viewing the same tab. The adapter does
+not move clients viewing another tab. Herdr starts shell keybindings
+asynchronously, so very fast repeats can share a source pane rather than
+advancing once per press. The adapter does not implement client-scoped tab
+selection, tab reordering, or a return hop to WezTerm. Keep native Herdr tab
+and workspace keys and separate terminal tab shortcuts. Do not substitute
+Herdr's session-wide tab-focus API for a return to the originating client.
+The Herdr adapter does not traverse nested multiplexers or follow old editor
+pane IDs after a move to another workspace.
+
+With Herdr and Neovim installed, verify the split keys and pane handoff with
+two real clients in isolated state from a source checkout:
+
+```sh
+cargo build --locked
+python3 test/support/herdr-pty.py "$(command -v herdr)" "$(command -v nvim)" target/debug/termnav
+```
+
 ## Neovim integration options
 
 `lib/termnav/nvim/setup.lua` accepts `group_name`, `opener`, `navigation`,

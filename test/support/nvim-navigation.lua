@@ -28,6 +28,9 @@ local function test(name, callback)
   vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(true, false))
   vim.env.TMUX = nil
   vim.env.TMUX_PANE = nil
+  vim.env.HERDR_ENV = nil
+  vim.env.HERDR_PANE_ID = nil
+  vim.env.HERDR_SOCKET_PATH = nil
   vim.env.TERMNAV_PARENT_RELAY = nil
   vim.bo.filetype = ""
   callback()
@@ -125,6 +128,50 @@ test("outermost pane edge does not invent terminal pane navigation", function()
   equal(ctx.pane("left"), true, "outermost edge should be consumed")
   equal(#commands, 0, "no tmux means no local probe")
   equal(#streams, 0, "pane navigation should not target terminal panes implicitly")
+end)
+
+test("Herdr editor edge selects a local Herdr route, not an inherited relay", function()
+  vim.env.HERDR_ENV = "1"
+  vim.env.HERDR_PANE_ID = "w1:p2"
+  vim.env.HERDR_SOCKET_PATH = "/tmp/termnav-herdr.sock"
+  vim.env.TERMNAV_PARENT_RELAY = "/tmp/termnav-stale-relay.sock"
+  local ctx, commands, jobs = fake_context({
+    terminal = function()
+      return "/dev/pts/77"
+    end,
+  })
+
+  equal(ctx.pane("right"), true, "pane edge should queue the Herdr action")
+  equal(#commands, 0, "must not probe terminal identity")
+  equal(
+    jobs[1].arguments,
+    { "termnav", "navigate", "--herdr-pane", "pane-select", "right" },
+    "Herdr needs only the pane-scoped operation"
+  )
+end)
+
+test("an inner tmux context takes precedence over inherited Herdr markers", function()
+  vim.env.HERDR_ENV = "1"
+  vim.env.HERDR_PANE_ID = "w1:p2"
+  vim.env.HERDR_SOCKET_PATH = "/tmp/termnav-herdr.sock"
+  vim.env.TMUX = "/tmp/termnav-test.sock,10,0"
+  vim.env.TMUX_PANE = "%7"
+  local ctx, commands, jobs = fake_context()
+
+  equal(ctx.pane("right"), true, "inner tmux should own the editor edge")
+  equal(commands[1][3], "/tmp/termnav-test.sock", "the inner tmux socket should be used")
+  equal(#jobs, 0, "an adjacent inner tmux pane needs no Herdr request")
+end)
+
+test("an unsupported Herdr tab handoff does not target the outer terminal", function()
+  vim.env.HERDR_ENV = "1"
+  vim.env.HERDR_PANE_ID = "w1:p2"
+  vim.env.HERDR_SOCKET_PATH = "/tmp/termnav-herdr.sock"
+  local ctx, commands, jobs = fake_context()
+
+  equal(ctx.tab_select("next"), false, "Herdr tab handoff should decline")
+  equal(#commands, 0, "must not use other multiplexer primitives")
+  equal(#jobs, 0, "must not emit an outer tab request")
 end)
 
 for _, direction in ipairs({ "left", "down", "up", "right" }) do

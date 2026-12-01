@@ -1,0 +1,34 @@
+# Optional Herdr TUI profile. Merge the keys into your own configuration.
+# Herdr names split actions after the divider, like the tmux % and " keys.
+[keys]
+split_vertical = "prefix+%"
+split_horizontal = 'prefix+"'
+rename_tab = ["prefix+,", "prefix+shift+t"]
+detach = ["prefix+d", "prefix+q"]
+goto = ["prefix+ctrl+a", "prefix+g"]
+
+# Scope reordering to Herdr's prefix so it never steals WezTerm's shortcut.
+move_tab_previous = "prefix+{"
+move_tab_next = "prefix+}"
+
+# Keep Herdr's native tab and workspace controls. Termnav's Herdr integration
+# is pane-local and does not guess the source of an outer-terminal tab action.
+[[keys.command]]
+key = "ctrl+h"
+type = "shell"
+command = "termnav navigate --herdr-key pane-select left"
+
+[[keys.command]]
+key = "ctrl+j"
+type = "shell"
+command = "termnav navigate --herdr-key pane-select down"
+
+[[keys.command]]
+key = "ctrl+k"
+type = "shell"
+command = "termnav navigate --herdr-key pane-select up"
+
+[[keys.command]]
+key = "ctrl+l"
+type = "shell"
+command = "termnav navigate --herdr-key pane-select right"

@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod herdr;
 mod system;
 
 pub use system::{SystemBackend, parse_clients, process_tmux_parent};

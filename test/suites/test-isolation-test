@@ -13,6 +13,8 @@ export XDG_STATE_HOME=/termnav-live-state-sentinel
 export TMUX=/tmp/termnav-live-tmux-sentinel,1,0
 export TMUX_PANE=%999
 export TMUX_TMPDIR=/tmp/termnav-live-tmux-directory-sentinel
+export HERDR_ENV=1 HERDR_PANE_ID=w1:p1 HERDR_ACTIVE_PANE_ID=w1:p2
+export HERDR_SOCKET_PATH=/tmp/termnav-live-herdr-sentinel
 export ZDOTDIR=/termnav-live-zsh-config-sentinel
 export ENV=/termnav-live-sh-config-sentinel
 export BASH_ENV=/termnav-live-bash-config-sentinel
@@ -60,7 +62,8 @@ case "$XDG_STATE_HOME" in
   *) _fail "test isolation: XDG state escaped the invocation root ($XDG_STATE_HOME)" ;;
 esac
 
-for variable in TMUX TMUX_PANE TMUX_TMPDIR ZDOTDIR ENV BASH_ENV NVIM SSH_CONNECTION DISPLAY WAYLAND_DISPLAY; do
+for variable in TMUX TMUX_PANE TMUX_TMPDIR HERDR_ENV HERDR_PANE_ID HERDR_ACTIVE_PANE_ID HERDR_SOCKET_PATH \
+  ZDOTDIR ENV BASH_ENV NVIM SSH_CONNECTION DISPLAY WAYLAND_DISPLAY; do
   if [[ -v $variable ]]; then
     _fail "test isolation: $variable leaked into a suite"
   else
