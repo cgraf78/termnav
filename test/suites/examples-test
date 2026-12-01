@@ -13,6 +13,7 @@ TERMNAV_ROOT="$(cd -- "$TERMNAV_TEST_DIR/.." && pwd -P)"
 WEZTERM_EXAMPLE="$TERMNAV_ROOT/examples/wezterm.lua"
 NVIM_EXAMPLE="$TERMNAV_ROOT/examples/nvim.lua"
 TMUX_EXAMPLE="$TERMNAV_ROOT/examples/tmux.conf"
+HERDR_EXAMPLE="$TERMNAV_ROOT/examples/herdr.toml"
 DETECTOR_EXAMPLE="$TERMNAV_ROOT/examples/tmux-follow/extensions.d/example-ticket.sh"
 TERMNAV_BINARY=${TERMNAV_TEST_BINARY:-$TERMNAV_ROOT/target/release/termnav}
 TERMNAV_BINARY_DIR=$(cd -- "$(dirname -- "$TERMNAV_BINARY")" && pwd -P)
@@ -23,6 +24,8 @@ _assert_file_exists "examples: WezTerm composition is tracked" "$WEZTERM_EXAMPLE
 _assert_file_exists "examples: Neovim composition is tracked" "$NVIM_EXAMPLE"
 _assert_file_exists "examples: tmux bindings are tracked" "$TMUX_EXAMPLE"
 _assert_file_exists "examples: token detector is tracked" "$DETECTOR_EXAMPLE"
+_assert_contains 'examples: Herdr opens an existing worktree with prefix Alt+o' \
+  'open_worktree = "prefix+alt+o"' "$(cat "$HERDR_EXAMPLE")"
 
 _run_lua() {
   if command -v lua >/dev/null 2>&1; then

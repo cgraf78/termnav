@@ -8,7 +8,8 @@ rename_tab = ["prefix+,", "prefix+shift+t"]
 detach = ["prefix+d", "prefix+q"]
 goto = "prefix+ctrl+a"
 new_worktree = "prefix+alt+g"
-open_worktree = "prefix+shift+o"
+# Leave prefix+o and prefix+shift+o free for the tmux-style copy gestures.
+open_worktree = "prefix+alt+o"
 
 # Move between already running agents without taking over the tab keys.
 previous_agent = "prefix+shift+left"
