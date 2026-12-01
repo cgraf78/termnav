@@ -5,11 +5,36 @@ split_vertical = "prefix+%"
 split_horizontal = 'prefix+"'
 rename_tab = ["prefix+,", "prefix+shift+t"]
 detach = ["prefix+d", "prefix+q"]
-goto = ["prefix+ctrl+a", "prefix+g"]
+goto = "prefix+ctrl+a"
+new_worktree = "prefix+alt+g"
 
 # Scope reordering to Herdr's prefix so it never steals WezTerm's shortcut.
 move_tab_previous = "prefix+{"
 move_tab_next = "prefix+}"
+
+# Use Herdr's native popups so commands start in the invoking pane's
+# directory and leave the underlying layout alone.
+[[keys.command]]
+key = "prefix+g"
+type = "popup"
+description = "Open a scratch shell"
+command = 'exec "${SHELL:-/bin/sh}" -l'
+width = "80%"
+height = "75%"
+
+[[keys.command]]
+key = "prefix+shift+g"
+type = "popup"
+description = "Open lazygit"
+command = '''
+if command -v lazygit >/dev/null 2>&1; then
+    exec lazygit
+fi
+printf '%s\n' 'lazygit is not installed. Press Enter to close.'
+IFS= read -r _
+'''
+width = "90%"
+height = "90%"
 
 # Keep Herdr's native tab and workspace controls. Termnav's Herdr integration
 # is pane-local and does not guess the source of an outer-terminal tab action.

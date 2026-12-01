@@ -579,6 +579,14 @@ inherited tmux pane or another client.
 The example also maps prefix then `"` to split below and prefix then `%` to
 split right. These are Herdr's native split actions and do not invoke Termnav.
 
+On Unix, prefix then `g` opens a scratch login shell (80% wide, 75% high),
+and prefix then `G` opens lazygit (90% wide and high). Herdr sizes both
+against its pane area and starts them in the invoking pane's working
+directory without changing the tab or split layout. The scratch shell uses
+`$SHELL` or `/bin/sh` when unset. If `lazygit` is not on the Herdr host's
+PATH, the popup displays a message and waits for Enter. Use prefix then
+`Ctrl+A` for Go To and prefix then `Alt+g` for New Worktree.
+
 Herdr pane focus is shared by clients viewing the same tab. The adapter does
 not move clients viewing another tab. Herdr starts shell keybindings
 asynchronously, so very fast repeats can share a source pane rather than
@@ -589,8 +597,17 @@ Herdr's session-wide tab-focus API for a return to the originating client.
 The Herdr adapter does not traverse nested multiplexers or follow old editor
 pane IDs after a move to another workspace.
 
-With Herdr and Neovim installed, verify the split keys and pane handoff with
-two real clients in isolated state from a source checkout:
+The profile leaves Herdr's native close keys alone. Herdr 0.9.5 does not
+always prompt before closing a pane or tab, so the profile does not add
+tmux-style close aliases that would suggest otherwise. Native directional
+focus stops at the pane edge rather than wrapping like tmux's Up and Down
+pane bindings, and Herdr's previous pane can come from another tab. The
+example does not copy those tmux aliases, or its copy-mode history hooks,
+prompt marks, image-paste triggers, or nested-multiplexer relay keys.
+
+With Herdr and Neovim installed, verify the split keys, pane handoff and
+popup behavior with two real clients in isolated state from a source
+checkout. Pass the actual Neovim executable if `nvim` is a shell wrapper:
 
 ```sh
 cargo build --locked

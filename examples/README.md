@@ -64,6 +64,16 @@ to the right. The same prefix accepts `,` to rename a tab, `d` to detach, and
 then `{` or `}` to reorder them. Your terminal's own tab shortcuts stay
 separate. The adapter does not forward requests across those boundaries.
 
+On Unix, prefix then `g` opens a scratch login shell and `G` opens lazygit
+in the current pane's working directory. Both use native popups rather than
+changing the pane layout. If lazygit isn't on the Herdr host's PATH, the
+popup tells you and closes when you press Enter. Go To now uses only prefix
+then `Ctrl+A`, and New Worktree moves to prefix then `Alt+g`.
+
+The profile does not change native close confirmations or import tmux copy
+mode, shell-prompt marks, image paste, or nested-mux keys. Those actions use
+different native behavior or depend on tmux-specific routing and state.
+
 ## Custom Ctrl-click tokens
 
 Copy

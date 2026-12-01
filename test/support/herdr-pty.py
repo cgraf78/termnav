@@ -4,8 +4,10 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -17,10 +19,19 @@ from pathlib import Path
 
 
 def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
-    """Check native split geometry and scoped navigation with two clients."""
+    """Check native keys and scoped navigation with two clients."""
     repo = Path(__file__).resolve().parents[2]
+    fixture_bin = root / "bin"
+    fixture_bin.mkdir(mode=0o700)
+    # The missing-lazygit case must not depend on which packages are installed
+    # on the test host. Only the tools the fixture uses belong on the server PATH.
+    (fixture_bin / "termnav").symlink_to(termnav)
+    for tool in ("bash", "ps", "stty"):
+        executable = shutil.which(tool)
+        assert executable is not None, f"fixture requires {tool}"
+        (fixture_bin / tool).symlink_to(executable)
     env = {
-        "PATH": f"{termnav.parent}:/usr/bin:/bin",
+        "PATH": str(fixture_bin),
         "TERM": "xterm-256color",
         "SHELL": "/bin/bash",
     }
@@ -39,7 +50,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     config = root / "config/herdr/config.toml"
     config.parent.mkdir(mode=0o700)
     config.write_text(
-        "onboarding = false\n[update]\nmanifest_check = false\n"
+        "onboarding = false\n[update]\nmanifest_check = false\nversion_check = false\n"
         + (repo / "examples/herdr.toml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
@@ -61,6 +72,23 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         encoding="utf-8",
     )
     launch.chmod(0o700)
+    popup_cwd = root / "source with 'quotes' and $HOME"
+    popup_cwd.mkdir(mode=0o700)
+    shell_popup = root / "scratch-popup"
+    lazygit_popup = root / "lazygit-popup"
+
+    def record_popup(trace: Path) -> str:
+        """Write the actual shell cwd and popup PTY geometry to a fixture file."""
+        return f'{{ printf "%s\\n" "$PWD"; stty size; }} > {shlex.quote(str(trace))}\n'
+
+    # Only the scratch popup starts a login shell with source pane metadata
+    # but no pane ID. Record its geometry before sending any commands to it.
+    (root / "home/.bash_profile").write_text(
+        'if [ -n "$HERDR_ACTIVE_PANE_ID" ] && [ -z "$HERDR_PANE_ID" ]; then\n'
+        + record_popup(shell_popup)
+        + "fi\n",
+        encoding="utf-8",
+    )
     command = [str(herdr), "--session", "test"]
     clients: dict[int, tuple[int, bytearray]] = {}
 
@@ -158,6 +186,33 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     def vim_win():
         return trace.read_text(encoding="utf-8").splitlines()[-1]
 
+    def popup_measurement(trace: Path) -> list[str]:
+        """Read the recorded cwd and row/column count."""
+        return trace.read_text(encoding="utf-8").splitlines()
+
+    def rendered_text(client: int) -> bytes:
+        """Ignore CSI framing when a render positions successive words."""
+        return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", clients[client][1])
+
+    def wait_for_pane_input(client: int, pane: str, marker: str) -> None:
+        """Wait for asynchronous popup teardown to return input to this pane."""
+        prefix, suffix = marker.rsplit("-", 1)
+        # If a probe still reaches the closing popup, it is harmless and
+        # doesn't satisfy the test. Split the marker so the echo can't pass it.
+        command = f"printf '{prefix}-%s\\n' {suffix}\r".encode()
+        probe_after = 0.0
+
+        def probe() -> bool:
+            nonlocal probe_after
+            if marker.encode() in api("pane", "read", pane, raw=True):
+                return True
+            if time.monotonic() >= probe_after:
+                os.write(client, command)
+                probe_after = time.monotonic() + 0.12
+            return False
+
+        wait(f"input returns to the source pane after {marker}", probe)
+
     subprocess.run(command + ["config", "check"], env=env, cwd=root, timeout=2, check=True)
     server = subprocess.Popen(
         command + ["server"],
@@ -227,6 +282,64 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         wait(
             "another client's input remains on its own tab",
             lambda: b"TN-SECOND-CLIENT-STAYED" in api("pane", "read", "w1:p2", raw=True),
+        )
+        api("pane", "run", right, f"cd -- {shlex.quote(str(popup_cwd))}", raw=True)
+        wait(
+            "scratch source pane has a different CWD from the other client",
+            lambda: api("pane", "get", right)["pane"]["foreground_cwd"] == str(popup_cwd),
+        )
+        before_popup = layout()
+        width, height = before_popup["area"]["width"], before_popup["area"]["height"]
+        os.write(first, b"\x02g")
+        wait(
+            "prefix g opens a scratch login shell", lambda: len(popup_measurement(shell_popup)) == 2
+        )
+        # Herdr sizes against the full pane area and reserves two rows for the
+        # border and three columns for border and scrollbar around the popup PTY.
+        assert popup_measurement(shell_popup) == [
+            str(popup_cwd),
+            f"{height * 75 // 100 - 2} {width * 80 // 100 - 3}",
+        ]
+        print("PASS scratch popup uses source CWD and 80% by 75% geometry", flush=True)
+        assert layout() == before_popup
+        os.write(second, b"printf 'TN-OTHER-%s\\n' DURING-POPUP\r")
+        wait(
+            "a popup on the first tab does not capture another tab's input",
+            lambda: b"TN-OTHER-DURING-POPUP" in api("pane", "read", "w1:p2", raw=True),
+        )
+        os.write(first, b"exit\r")
+        wait_for_pane_input(first, right, "TN-AFTER-SCRATCH")
+        assert layout() == before_popup
+        clients[first][1].clear()
+        os.write(first, b"\x02\x1b[103:71;2u")
+        wait(
+            "prefix G shows actionable feedback when lazygit is missing",
+            lambda: b"lazygit is not installed" in rendered_text(first),
+        )
+        os.write(first, b"\r")
+        wait_for_pane_input(first, right, "TN-AFTER-MISSING")
+        assert layout() == before_popup
+        lazygit = fixture_bin / "lazygit"
+        lazygit.write_text(
+            "#!/bin/sh\n" + record_popup(lazygit_popup) + "IFS= read -r _\n",
+            encoding="utf-8",
+        )
+        lazygit.chmod(0o700)
+        os.write(first, b"\x02G")
+        wait("prefix G launches lazygit", lambda: len(popup_measurement(lazygit_popup)) == 2)
+        assert popup_measurement(lazygit_popup) == [
+            str(popup_cwd),
+            f"{height * 90 // 100 - 2} {width * 90 // 100 - 3}",
+        ]
+        print("PASS lazygit popup uses source CWD and 90% by 90% geometry", flush=True)
+        os.write(first, b"\r")
+        wait_for_pane_input(first, right, "TN-AFTER-LAZYGIT")
+        assert layout() == before_popup
+        clients[first][1].clear()
+        os.write(first, b"\x02\x1b[103;3u")
+        wait(
+            "prefix Alt+g still reaches native New Worktree",
+            lambda: b"Git work tree" in rendered_text(first),
         )
         os.write(first, b"\x1b[104;5u")
         wait("Ctrl+H returns from the Herdr shell into Neovim", lambda: focused() == "w1:p1")
