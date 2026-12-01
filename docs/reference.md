@@ -597,7 +597,7 @@ PATH, the popup displays a message and waits for Enter. Use prefix then
 Prefix then `Shift+Left` or `Shift+Right` cycles through existing agents
 across tabs and workspaces in Herdr's agent order. Use Go To when you want
 to select a specific agent or filter by status. From the workspace for a
-repository's main checkout, prefix then `Shift+O` opens an existing linked
+repository's main checkout, prefix then `Alt+o` opens an existing linked
 Git worktree as a workspace without creating a new branch or checkout.
 
 The optional profile uses Herdr's native right-hand tab bar to show
