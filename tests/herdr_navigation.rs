@@ -3,9 +3,9 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -60,11 +60,7 @@ impl Fixture {
         loop {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(1)))
-                        .unwrap();
-                    let mut line = String::new();
-                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let line = read_request(&stream);
                     if !line.is_empty() {
                         let request: Value = serde_json::from_str(&line).unwrap();
                         if let Some(result) = results.get(requests.len()) {
@@ -96,6 +92,27 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn read_request(stream: &UnixStream) -> String {
+    // Darwin can inherit O_NONBLOCK from the listener, unlike Linux. Use
+    // the same mode and deadline on both, even if the peer already closed.
+    stream.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        match reader.read_line(&mut line) {
+            Ok(_) => return line,
+            Err(err)
+                if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("reading fixture request: {err}"),
+        }
     }
 }
 
@@ -263,11 +280,9 @@ fn socket_replaced_during_routing_does_not_receive_mutation() {
     assert_eq!(requests.len(), 1);
     // An identity probe may connect, but the replacement must not receive
     // any request, even if it belongs to the same user and reuses the PID.
-    if let Ok((stream, _)) = replacement.unwrap().accept() {
-        stream
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let mut line = String::new();
-        assert_eq!(BufReader::new(stream).read_line(&mut line).unwrap(), 0);
+    match replacement.unwrap().accept() {
+        Ok((stream, _)) => assert!(read_request(&stream).is_empty()),
+        Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+        Err(err) => panic!("replacement fixture socket: {err}"),
     }
 }
