@@ -3,6 +3,13 @@
 [keys]
 split_vertical = "prefix+%"
 split_horizontal = 'prefix+"'
+rename_tab = ["prefix+,", "prefix+shift+t"]
+detach = ["prefix+d", "prefix+q"]
+goto = ["prefix+ctrl+a", "prefix+g"]
+
+# Scope reordering to Herdr's prefix so it never steals WezTerm's shortcut.
+move_tab_previous = "prefix+{"
+move_tab_next = "prefix+}"
 
 # Keep Herdr's native tab and workspace controls. Termnav's Herdr integration
 # is pane-local and does not guess the source of an outer-terminal tab action.

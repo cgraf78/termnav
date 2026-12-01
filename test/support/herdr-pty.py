@@ -121,11 +121,28 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
                 break
             time.sleep(0.01)
 
+    def expect_detached(descriptor):
+        """Check the client exits cleanly before the fixture tears it down."""
+        pid, _ = clients[descriptor]
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            exited, status = os.waitpid(pid, os.WNOHANG)
+            if exited:
+                clients.pop(descriptor)
+                os.close(descriptor)
+                assert os.waitstatus_to_exitcode(status) == 0
+                return
+            time.sleep(0.01)
+        raise AssertionError("prefix d did not detach the client")
+
     def layout():
         return api("pane", "layout", "--pane", "w1:p1")["layout"]
 
     def focused():
         return layout()["focused_pane_id"]
+
+    def tab_labels():
+        return [tab["label"] for tab in api("tab", "list")["tabs"]]
 
     def split_from(source, direction):
         snapshot = layout()
@@ -213,6 +230,38 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         )
         os.write(first, b"\x1b[104;5u")
         wait("Ctrl+H returns from the Herdr shell into Neovim", lambda: focused() == "w1:p1")
+        # Reordering a tab is native when the user presses the Herdr prefix.
+        # Three tabs distinguish wrapping in either direction from a swap.
+        api("tab", "create", "--label", "Third-tab", "--no-focus", "--workspace", "w1")
+        wait("third tab rendered", lambda: b"Third-tab" in clients[first][1])
+        os.write(first, b"\x02\x1b[91:123;2u")
+        wait(
+            "Herdr prefix brace reorders and wraps the first tab",
+            lambda: tab_labels() == ["Other-tab", "Third-tab", "Pane-test"],
+        )
+        # Start another key check from a newly loaded ordering, independent
+        # of how quickly the first client's asynchronous response paints.
+        detach(first)
+        first = attach()
+        wait("client reloads the reordered tabs", lambda: b"Pane-test" in clients[first][1])
+        os.write(first, b"\x02\x1b[93:125;2u")
+        wait(
+            "opposite prefix brace wraps back to the front",
+            lambda: tab_labels() == ["Pane-test", "Other-tab", "Third-tab"],
+        )
+        os.write(first, b"\x02,")
+        wait("prefix comma opens tab rename", lambda: b"rename tab" in clients[first][1])
+        os.write(first, b"\x15Renamed\r")
+        wait(
+            "tab rename affects the selected tab only",
+            lambda: tab_labels() == ["Renamed", "Other-tab", "Third-tab"],
+        )
+        os.write(first, b"\x02\x01")
+        wait("prefix Ctrl+A opens Go To", lambda: b" Go to " in clients[first][1])
+        os.write(second, b"\x02d")
+        expect_detached(second)
+        assert tab_labels() == ["Renamed", "Other-tab", "Third-tab"]
+        print("PASS prefix d detaches a client and preserves all live tabs", flush=True)
     finally:
         for descriptor in list(clients):
             detach(descriptor)

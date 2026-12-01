@@ -56,11 +56,13 @@ same-host parent traversal.
 ## Herdr TUI
 
 Merge [herdr.toml](herdr.toml) into your Herdr configuration for tmux-style
-splits and Ctrl-h/j/k/l navigation across Herdr panes and Neovim splits. This
-requires the matching Termnav executable and Neovim adapter and was verified
-with Herdr 0.9.5. With the default Ctrl+B prefix, `"` opens below and `%` opens
-to the right. Keep native Herdr tab shortcuts and your terminal's own tab
-shortcuts. The adapter does not forward requests across those boundaries.
+splits and Ctrl-h/j/k/l navigation across Herdr panes and Neovim splits. Only
+the Ctrl-h/j/k/l handoff needs the matching Termnav executable and Neovim
+adapter. With the default Ctrl+B prefix, `"` opens below and `%` opens
+to the right. The same prefix accepts `,` to rename a tab, `d` to detach, and
+`Ctrl+A` to open Go To. Use prefix then `p` or `n` to switch tabs and prefix
+then `{` or `}` to reorder them. Your terminal's own tab shortcuts stay
+separate. The adapter does not forward requests across those boundaries.
 
 ## Custom Ctrl-click tokens
 
