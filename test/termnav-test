@@ -25,6 +25,7 @@ fi
 runtime_shell_files=(
   "$root/lib/termnav/nvim-open/launcher.sh"
   "$root/lib/termnav/shell/file-links.sh"
+  "$root/lib/termnav/shell/herdr-attach.sh"
   "$root/lib/termnav/shell/wezterm-vars.sh"
   "$root/share/termnav/paste-preview.zsh"
   "$root/share/termnav/shell.sh"

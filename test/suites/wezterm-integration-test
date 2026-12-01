@@ -733,6 +733,14 @@ herdr_tabs_output=$(_run_lua "$TERMNAV_TEST_DIR/support/herdr-wezterm-tabs.lua" 
   "$TERMNAV_ROOT/lib/termnav/wezterm/herdr-tabs.lua")
 _assert_eq "Herdr tab replies stay in the initiating WezTerm client" \
   "PASS exact Herdr attachment, typed acknowledgements, and fail-closed replay/timeout" "$herdr_tabs_output"
+if [[ ${PREFIX:-} == */com.termux/* || ${OSTYPE:-} == linux-android* ]]; then
+  echo "  - skipping managed Herdr attachment on Android"
+elif python3 "$TERMNAV_TEST_DIR/support/herdr-terminal-owner.py" \
+  "$TERMNAV_ROOT/lib/termnav/shell/herdr-attach.sh"; then
+  _pass "managed Herdr launcher advertises ownership only for its live terminal"
+else
+  _fail "managed Herdr launcher terminal ownership"
+fi
 
 hyperlink_api_test=$(_tmpdir)/hyperlink-api-test.lua
 cat >"$hyperlink_api_test" <<'EOF'
@@ -969,7 +977,7 @@ check(
 
 local owner_var_reads = 0
 local owner_foreground_reads = 0
-local function owner_pane(vars, foreground)
+local function owner_pane(vars, foreground, alternate)
   return {
     get_user_vars = function()
       owner_var_reads = owner_var_reads + 1
@@ -978,6 +986,9 @@ local function owner_pane(vars, foreground)
     get_foreground_process_name = function()
       owner_foreground_reads = owner_foreground_reads + 1
       return foreground
+    end,
+    is_alt_screen_active = function()
+      return alternate
     end,
   }
 end
@@ -1012,6 +1023,22 @@ check(
   routes.terminal_owner(owner_pane({}, "/bin/zsh")) == "terminal"
     and owner_var_reads == 1
     and owner_foreground_reads == 1
+)
+check(
+  "Herdr owns an armed SSH alternate screen even with inner editor metadata",
+  routes.is_herdr(owner_pane({ TERMNAV_HERDR_TABS = "true", IS_NVIM = "true" }, "/usr/bin/ssh", true))
+)
+check(
+  "a stale ownership mark cannot transfer a plain shell's tabs",
+  not routes.is_herdr(owner_pane({ TERMNAV_HERDR_TABS = "true" }, "/usr/bin/ssh", false))
+)
+check(
+  "tmux ownership wins over an unrelated Herdr mark",
+  not routes.is_herdr(owner_pane({ TERMNAV_HERDR_TABS = "true", TERMNAV_TMUX = "true" }, "/usr/bin/et", true))
+)
+check(
+  "an unrelated alternate-screen program cannot opt itself in by process name",
+  not routes.is_herdr(owner_pane({}, "/usr/bin/herdr", true))
 )
 
 local function last()
@@ -2436,6 +2463,8 @@ EOF
     "SetUserVar" "$_pty_before_source"
   _assert_contains "shell integration: pty first precmd emits OSC bytes" \
     "SetUserVar" "$_pty_after_source"
+  _assert_contains "shell integration: outer prompt clears an interrupted Herdr mark" \
+    $'\033]1337;SetUserVar=TERMNAV_HERDR_TABS=\007' "$_pty_after_source"
 else
   echo "  - skipping pty publish test (python3 unavailable)"
 fi
