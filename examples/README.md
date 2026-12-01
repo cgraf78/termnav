@@ -75,6 +75,12 @@ agents across workspaces. From the workspace for a repository's main
 checkout, prefix then `Shift+O` opens the chooser for existing Git
 worktrees without creating a branch or checkout.
 
+On Linux and macOS, the right side of the tab bar shows `[ host:session ]`,
+where the host runs Herdr and the session is the one you attached to.
+Herdr hides the label when it needs the space for tabs. The command assumes
+a POSIX-style shell. If you already set `ui.tab_bar_right` as an inline
+array, merge in the status entry instead of defining the array twice.
+
 The profile does not change native close confirmations or import tmux copy
 mode, shell-prompt marks, image paste, or nested-mux keys. Those actions use
 different native behavior or depend on tmux-specific routing and state.

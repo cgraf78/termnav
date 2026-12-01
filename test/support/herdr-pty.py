@@ -27,7 +27,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     # The missing-lazygit case must not depend on which packages are installed
     # on the test host. Only the tools the fixture uses belong on the server PATH.
     (fixture_bin / "termnav").symlink_to(termnav)
-    for tool in ("bash", "ps", "sleep", "stty"):
+    for tool in ("bash", "hostname", "ps", "sleep", "stty"):
         executable = shutil.which(tool)
         assert executable is not None, f"fixture requires {tool}"
         (fixture_bin / tool).symlink_to(executable)
@@ -35,6 +35,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     system_git = shutil.which("git", path=os.defpath)
     assert system_git is not None, "fixture requires system git"
     (fixture_bin / "git").symlink_to(system_git)
+    host = subprocess.check_output([fixture_bin / "hostname", "-s"], timeout=2).strip()
     env = {
         "PATH": str(fixture_bin),
         "TERM": "xterm-256color",
@@ -56,8 +57,11 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         env[key] = str(folder)
     config = root / "config/herdr/config.toml"
     config.parent.mkdir(mode=0o700)
+    # The managed profile follows host-local settings in Dotfiles. An existing
+    # [ui] table with unrelated options must still allow the status entry.
     config.write_text(
         "onboarding = false\n[update]\nmanifest_check = false\nversion_check = false\n"
+        "[ui]\ncopy_on_select = false\nmobile_width_threshold = 32\n"
         + (repo / "examples/herdr.toml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
@@ -126,6 +130,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     )
     command = [str(herdr), "--session", "test"]
     clients: dict[int, tuple[int, bytearray]] = {}
+    servers: dict[str, subprocess.Popen[bytes]] = {}
 
     def api(*args, raw=False):
         output = subprocess.check_output(
@@ -159,12 +164,13 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
                 message += f"; pane state unavailable: {exc}"
         raise AssertionError(message)
 
-    def attach():
+    def attach(session: str = "test", columns: int = 120) -> int:
+        """Attach a real client at a specified terminal width."""
         pid, descriptor = pty.fork()
         if pid == 0:
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
             os.chdir(root)
-            os.execve(herdr, command, env)
+            os.execve(herdr, [str(herdr), "session", "attach", session], env)
         clients[descriptor] = (pid, bytearray())
         return descriptor
 
@@ -282,27 +288,61 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
                 list((root / "state").rglob("*")),
             )
 
-    subprocess.run(command + ["config", "check"], env=env, cwd=root, timeout=2, check=True)
-    server = subprocess.Popen(
-        command + ["server"],
-        env=env,
-        cwd=root,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        wait(
-            "isolated server socket",
-            lambda: (root / "config/herdr/sessions/test/herdr.sock").is_socket(),
+    def start_server(session: str) -> None:
+        """Own the server process so failure cannot leave a detached daemon."""
+        servers[session] = subprocess.Popen(
+            [str(herdr), "--session", session, "server"],
+            env=env,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
+        wait(
+            f"isolated server socket for {session}",
+            (root / "config/herdr/sessions" / session / "herdr.sock").is_socket,
+        )
+
+    subprocess.run(command + ["config", "check"], env=env, cwd=root, timeout=2, check=True)
+    try:
+        start_server("test")
         api("workspace", "create", "--label", "Fixture", "--focus", "--cwd", str(root))
         api("tab", "rename", "w1:t1", "Pane-test")
         api("tab", "create", "--label", "Other-tab", "--no-focus", "--workspace", "w1")
         api("pane", "run", "w1:p2", "printf TN-OTHER-TAB", raw=True)
         first = attach()
         wait("first client rendered", lambda: b"Pane-test" in clients[first][1])
+        status = b"[ " + host + b":test ]"
+        wait(
+            "Herdr tab bar shows the attached host and named session",
+            lambda: status in rendered_text(first),
+        )
+
+        # Keep the desktop tab bar on this narrow client rather than switching
+        # to the separate mobile header, so the label competes with real tabs.
+        compact = attach(columns=48)
+        try:
+            wait(
+                "narrow terminal still renders the selected tab",
+                lambda: b"Pane-test" in rendered_text(compact),
+            )
+            assert status not in rendered_text(compact), "status should yield to tabs at 48 columns"
+            print("PASS narrow Herdr client leaves room for tabs instead of status", flush=True)
+        finally:
+            detach(compact)
+
+        start_server("status-other")
+        other = attach("status-other")
+        try:
+            expected = b"[ " + host + b":status-other ]"
+            wait(
+                "another named session shows its own label",
+                lambda: expected in rendered_text(other),
+            )
+            assert status not in rendered_text(other)
+        finally:
+            detach(other)
         os.write(first, b"\x02")
         wait("prefix mode entered", lambda: b" PREFIX " in clients[first][1])
         os.write(first, b"%")
@@ -585,21 +625,22 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     finally:
         for descriptor in list(clients):
             detach(descriptor)
-        try:
-            subprocess.run(
-                command + ["server", "stop"],
-                env=env,
-                cwd=root,
-                timeout=2,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            server.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            if server.poll() is None:
-                os.killpg(server.pid, signal.SIGKILL)
-            server.wait(timeout=3)
+        for session, server in reversed(servers.items()):
+            try:
+                subprocess.run(
+                    [str(herdr), "--session", session, "server", "stop"],
+                    env=env,
+                    cwd=root,
+                    timeout=2,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                server.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                if server.poll() is None:
+                    os.killpg(server.pid, signal.SIGKILL)
+                server.wait(timeout=3)
 
 
 if __name__ == "__main__":

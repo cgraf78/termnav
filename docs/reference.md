@@ -593,6 +593,15 @@ to select a specific agent or filter by status. From the workspace for a
 repository's main checkout, prefix then `Shift+O` opens an existing linked
 Git worktree as a workspace without creating a new branch or checkout.
 
+The optional profile uses Herdr's native right-hand tab bar to show
+`[ host:session ]`. The command runs on the session host and uses
+`hostname -s` and Herdr's session name, defaulting to `default` when the
+name is unset. It refreshes once a minute on Linux or macOS with a
+POSIX-style shell. Herdr hides the segment when it cannot preserve room
+for tabs. Other `[ui]` options can coexist. If you already set
+`ui.tab_bar_right` as an inline array, merge in the entry rather than
+defining the array twice. This does not change tab labels or add numbers.
+
 Herdr pane focus is shared by clients viewing the same tab. The adapter does
 not move clients viewing another tab. Herdr starts shell keybindings
 asynchronously, so very fast repeats can share a source pane rather than
