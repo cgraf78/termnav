@@ -66,3 +66,9 @@ command = "termnav navigate --herdr-key pane-select up"
 key = "ctrl+l"
 type = "shell"
 command = "termnav navigate --herdr-key pane-select right"
+
+# Resolve the identity on the Herdr host, including SSH attachments.
+[[ui.tab_bar_right]]
+type = "command"
+command = '''printf '[ %s:%s ]\n' "$(hostname -s)" "${HERDR_SESSION:-default}"'''
+interval_seconds = 60
