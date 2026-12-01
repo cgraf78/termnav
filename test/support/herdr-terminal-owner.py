@@ -82,7 +82,18 @@ def verify(launcher: str, home: Path) -> None:
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(home / "xdg"),
     }
-    assert launch(command, env) == START + b"child=two words" + END
+    output = launch(command, env)
+    assert output == START + b"child=two words" + END, output
+    if sys.platform == "linux":
+        # Debian slim omits ps and BusyBox ps cannot query tty groups.
+        tools = home / "no-procps"
+        tools.mkdir()
+        for name in ("base64", "grep", "tr"):
+            program = shutil.which(name)
+            assert program, name
+            (tools / name).symlink_to(program)
+        output = launch(command, env | {"PATH": str(tools)})
+        assert output == START + b"child=two words" + END, output
     # Directed signals reach only the launcher PID. Model the real Herdr
     # client's terminal restoration and assert it finishes before the clear.
     for termination in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):

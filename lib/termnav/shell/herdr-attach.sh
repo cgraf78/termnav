@@ -19,11 +19,20 @@ fi
 # Background jobs can inherit both tty descriptors. Only the process group
 # receiving input may mark the pane, so a later fullscreen app never inherits
 # a marker published by a background DS launch.
-if ! groups=$(LC_ALL=C ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) ||
-  ! read -r pgid tty_pgid <<<"$groups" ||
-  [[ ! $pgid =~ ^[1-9][0-9]*$ || $pgid != "$tty_pgid" ]]; then
-  exec "$@"
-fi
+owns_tty() {
+  local record pgid tty_pgid _state _ppid _session _device
+  if [[ -r /proc/$$/stat ]]; then
+    # Minimal Linux may have no ps or one without terminal-group fields.
+    # Skip through comm's closing parenthesis, then read pgrp and tpgid.
+    record=$(<"/proc/$$/stat") || return 1
+    read -r _state _ppid pgid _session _device tty_pgid _ <<<"${record##*) }" || return 1
+  else
+    record=$(LC_ALL=C ps -o pgid= -o tpgid= -p "$$" 2>/dev/null) || return 1
+    read -r pgid tty_pgid <<<"$record" || return 1
+  fi
+  [[ $pgid =~ ^[1-9][0-9]*$ && $pgid == "$tty_pgid" ]]
+}
+owns_tty || exec "$@"
 
 # shellcheck source=wezterm-vars.sh disable=SC1091
 . "${BASH_SOURCE[0]%/*}/wezterm-vars.sh" || exec "$@"
