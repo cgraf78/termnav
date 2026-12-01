@@ -1,4 +1,5 @@
 # Optional Herdr TUI profile. Merge the keys into your own configuration.
+# termnav-herdr-native-tabs-v1
 # Herdr names split actions after the divider, like the tmux % and " keys.
 [keys]
 split_vertical = "prefix+%"
@@ -13,9 +14,12 @@ open_worktree = "prefix+shift+o"
 previous_agent = "prefix+shift+left"
 next_agent = "prefix+shift+right"
 
-# Scope reordering to Herdr's prefix so it never steals WezTerm's shortcut.
-move_tab_previous = "prefix+{"
-move_tab_next = "prefix+}"
+# Outer terminals can forward the unprefixed chords to these native actions.
+# Keep the prefix gestures for terminals that own those chords themselves.
+previous_tab = ["prefix+p", "ctrl+shift+tab"]
+next_tab = ["prefix+n", "ctrl+tab"]
+move_tab_previous = ["prefix+{", "alt+{"]
+move_tab_next = ["prefix+}", "alt+}"]
 
 # Use Herdr's native popups so commands start in the invoking pane's
 # directory and leave the underlying layout alone.
