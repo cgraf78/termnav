@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::navigation::herdr::{self, Origin};
 use crate::navigation::{Action, Client, Direction, Navigator, Scope, SystemBackend};
 
 const CONTINUATION_TTL: Duration = Duration::from_millis(250);
@@ -27,6 +28,8 @@ options:
   --emit-continuation  print bounded state for one ordered successor
   --continuation JSON  resume from revalidated prior routing state
   --tty PATH           terminal for requests outside tmux (default /dev/tty)
+  --herdr-key          route a Herdr shell key binding within its captured pane
+  --herdr-pane         route a verified editor edge within its Herdr pane
 "#;
 
 #[derive(Default)]
@@ -42,6 +45,7 @@ struct Options {
     emit_continuation: bool,
     continuation: Option<String>,
     tty: Option<String>,
+    herdr: Option<Origin>,
     positional: Vec<String>,
 }
 
@@ -89,6 +93,20 @@ pub fn run(
         Ok(direction) => direction,
         Err(message) => return usage(stderr, &message),
     };
+    if let Some(origin) = options.herdr {
+        if options.parent
+            || exact_identity_present(&options)
+            || options.emit_continuation
+            || options.continuation.is_some()
+            || options.tty.is_some()
+        {
+            return usage(
+                stderr,
+                "Herdr routing cannot use tmux, TTY, or continuation options",
+            );
+        }
+        return Ok(herdr::navigate(origin, action, direction) as i32);
+    }
     let exact_client = match exact_client(&options) {
         Ok(client) => client,
         Err(message) => return usage(stderr, message),
@@ -159,6 +177,17 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                 options.emit_continuation = true;
                 index += 1;
             }
+            "--herdr-key" | "--herdr-pane" => {
+                if options.herdr.is_some() {
+                    return Err("select one Herdr origin".to_owned());
+                }
+                options.herdr = Some(if argument == "--herdr-key" {
+                    Origin::Key
+                } else {
+                    Origin::Editor
+                });
+                index += 1;
+            }
             "--continuation" => {
                 options.continuation = Some(value(arguments, &mut index, argument)?.to_owned());
             }
@@ -224,8 +253,8 @@ fn value<'a>(arguments: &'a [String], index: &mut usize, option: &str) -> Result
     Ok(value)
 }
 
-fn exact_client(options: &Options) -> Result<Option<Client>, &'static str> {
-    let identity_present = [
+fn exact_identity_present(options: &Options) -> bool {
+    [
         options.client_pid.is_some(),
         options.client_tty.is_some(),
         options.client_created.is_some(),
@@ -233,8 +262,13 @@ fn exact_client(options: &Options) -> Result<Option<Client>, &'static str> {
         options.source_socket.is_some(),
         options.source_pane.is_some(),
         options.source_session.is_some(),
-    ];
-    if !identity_present.into_iter().any(|present| present) {
+    ]
+    .into_iter()
+    .any(|present| present)
+}
+
+fn exact_client(options: &Options) -> Result<Option<Client>, &'static str> {
+    if !exact_identity_present(options) {
         if options.parent {
             return Err(
                 "--client-pid, --client-tty, --client-created, --client-termtype, \

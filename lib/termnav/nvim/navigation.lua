@@ -142,6 +142,12 @@ local function tmux_context()
   return { socket = socket, pane = pane }
 end
 
+local function in_herdr()
+  -- Herdr clears outer tmux identity when spawning a pane. A complete tmux
+  -- identity here belongs to an inner tmux and keeps its existing routing.
+  return vim.env.HERDR_ENV == "1" and tmux_context() == nil
+end
+
 function M.new(options)
   options = options or {}
 
@@ -195,7 +201,7 @@ function M.new(options)
     end
 
     local request = table.remove(queue, 1)
-    local tty = terminal_argument()
+    local tty = not request.herdr and terminal_argument() or nil
     generation = generation + 1
     local token = { generation = generation }
     running = token
@@ -206,11 +212,11 @@ function M.new(options)
     local arguments = {
       ctx.executable,
       "navigate",
-      "--emit-continuation",
+      request.herdr and "--herdr-pane" or "--emit-continuation",
       request.action,
       request.direction,
     }
-    if continuation ~= nil and continuation ~= "" then
+    if not request.herdr and continuation ~= nil and continuation ~= "" then
       arguments[#arguments + 1] = "--continuation"
       arguments[#arguments + 1] = continuation
     end
@@ -260,11 +266,17 @@ function M.new(options)
   end
 
   function ctx.route(action, direction)
+    local herdr = in_herdr()
+    if herdr and action ~= "pane-select" then
+      -- Herdr exposes pane focus, but an unscoped tab API can move another
+      -- client and the pane's TTY cannot carry the WezTerm return request.
+      return false
+    end
     if #queue >= 100 then
       report("navigation queue is full; dropping the newest request")
       return false
     end
-    queue[#queue + 1] = { action = action, direction = direction }
+    queue[#queue + 1] = { action = action, direction = direction, herdr = herdr }
     drain()
     return true
   end
@@ -332,6 +344,9 @@ function M.new(options)
       return true
     end
 
+    if in_herdr() then
+      return ctx.route("pane-select", direction)
+    end
     if tmux_context() == nil then
       -- A direct SSH editor has no local tmux scope, but its inherited relay
       -- still leads to the containing host's tmux pane. Let the shared router

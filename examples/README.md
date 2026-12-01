@@ -53,6 +53,15 @@ Meta-direction chord to tmux, invoke `termnav navigate pane-move DIRECTION` in
 the foreground without `--parent`; Termnav owns current-scope probing and
 same-host parent traversal.
 
+## Herdr TUI
+
+Merge [herdr.toml](herdr.toml) into your Herdr configuration for tmux-style
+splits and Ctrl-h/j/k/l navigation across Herdr panes and Neovim splits. This
+requires the matching Termnav executable and Neovim adapter and was verified
+with Herdr 0.9.5. With the default Ctrl+B prefix, `"` opens below and `%` opens
+to the right. Keep native Herdr tab shortcuts and your terminal's own tab
+shortcuts. The adapter does not forward requests across those boundaries.
+
 ## Custom Ctrl-click tokens
 
 Copy
