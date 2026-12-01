@@ -587,6 +587,12 @@ directory without changing the tab or split layout. The scratch shell uses
 PATH, the popup displays a message and waits for Enter. Use prefix then
 `Ctrl+A` for Go To and prefix then `Alt+g` for New Worktree.
 
+Prefix then `Shift+Left` or `Shift+Right` cycles through existing agents
+across tabs and workspaces in Herdr's agent order. Use Go To when you want
+to select a specific agent or filter by status. From the workspace for a
+repository's main checkout, prefix then `Shift+O` opens an existing linked
+Git worktree as a workspace without creating a new branch or checkout.
+
 Herdr pane focus is shared by clients viewing the same tab. The adapter does
 not move clients viewing another tab. Herdr starts shell keybindings
 asynchronously, so very fast repeats can share a source pane rather than
