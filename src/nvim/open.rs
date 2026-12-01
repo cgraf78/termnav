@@ -13,7 +13,10 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const HERDR_TAB_RPC_BUDGET: Duration = Duration::from_millis(120);
+const HERDR_TAB_COMMIT: &str = "termnav_herdr_tab_commit";
 
 /// User-facing invocation mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -413,6 +416,150 @@ fn state_directory() -> Option<PathBuf> {
     Some(base.join("nvim-tmux-open"))
 }
 
+/// Consult only the editor identified by Herdr as this client's foreground.
+/// Uncertain identity, a missing callback, and RPC errors are not declines.
+pub(crate) fn consult_herdr_tab(
+    pid: u32,
+    pane: &str,
+    herdr_socket: &Path,
+    action: &str,
+    direction: &str,
+) -> Option<crate::navigation::Outcome> {
+    use std::io::{BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let registry = state_directory()?.join("registry");
+    // Unlike the file opener, never consult the current or newest editor.
+    // Neovim's TUI launches a separate RPC-owning editor process. A private
+    // registration scoped to the Herdr socket and pane is only a candidate:
+    // prove the actual socket peer belongs to the foreground editor below.
+    let scoped = registry.join("panes").join(registry_key([
+        b"herdr",
+        herdr_socket.as_os_str().as_encoded_bytes(),
+        pane.as_bytes(),
+    ]));
+    let mut seen = HashSet::new();
+    let mut sockets = owner_records(&scoped.join("owners"), &registry)
+        .into_iter()
+        .map(|record| record.socket)
+        .filter(|socket| socket.is_absolute() && socket_is_unix(socket))
+        .filter(|socket| seen.insert(socket.clone()))
+        .filter_map(|socket| {
+            let stream = UnixStream::connect(socket).ok()?;
+            let peer = crate::navigation::herdr::peer_pid(&stream)?;
+            foreground_editor_owns(peer, pid).then_some((stream, peer))
+        })
+        .collect::<Vec<_>>();
+    if sockets.len() != 1 {
+        return None;
+    }
+    let (stream, peer) = sockets.pop()?;
+    // Send and receive on the attested socket, rather than reopening a
+    // pathname that could now refer to a different peer.
+    let deadline = Instant::now() + HERDR_TAB_RPC_BUDGET;
+    let issued = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_micros();
+    let expires = issued.checked_add(HERDR_TAB_RPC_BUDGET.as_micros())?;
+    let mut reader = BufReader::new(stream).take(4096);
+    let set_budget = |stream: &UnixStream| {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        stream.set_write_timeout(Some(remaining)).ok()
+    };
+    set_budget(reader.get_ref().get_ref())?;
+    const CHANNEL_ID: u32 = 1;
+    const EXEC_ID: u32 = 2;
+    let channel_request = (0_u8, CHANNEL_ID, "nvim_get_chan_info", (0_u8,));
+    reader
+        .get_mut()
+        .get_mut()
+        .write_all(&rmp_serde::to_vec(&channel_request).ok()?)
+        .ok()?;
+    #[derive(serde::Deserialize)]
+    struct Channel {
+        id: u64,
+    }
+    let (1, CHANNEL_ID, (), Channel { id: channel }): (u8, u32, (), Channel) =
+        rmp_serde::from_read(&mut reader).ok()?
+    else {
+        return None;
+    };
+    if channel == 0 {
+        return None;
+    }
+    set_budget(reader.get_ref().get_ref())?;
+    let request = (
+        0_u8,
+        EXEC_ID,
+        "nvim_exec_lua",
+        (
+            "return _G.termnav_herdr_tab(...)",
+            (
+                peer,
+                pane,
+                herdr_socket.to_str()?,
+                action,
+                direction,
+                u64::try_from(issued).ok()?,
+                u64::try_from(expires).ok()?,
+                channel,
+                HERDR_TAB_COMMIT,
+            ),
+        ),
+    );
+    reader
+        .get_mut()
+        .get_mut()
+        .write_all(&rmp_serde::to_vec(&request).ok()?)
+        .ok()?;
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum EditorMessage {
+        Commit(u8, u32, String, [(); 0]),
+        Reply(u8, u32, (), u8),
+    }
+    use crate::navigation::Outcome;
+    let status = match rmp_serde::from_read::<_, EditorMessage>(&mut reader).ok()? {
+        EditorMessage::Commit(0, id, method, []) if method == HERDR_TAB_COMMIT => {
+            // Before changing tabs, Neovim asks this same live channel to
+            // confirm. A callback already queued inside Neovim cannot
+            // commit after our helper exited without that confirmation.
+            set_budget(reader.get_ref().get_ref())?;
+            let ack = (1_u8, id, (), true);
+            reader
+                .get_mut()
+                .get_mut()
+                .write_all(&rmp_serde::to_vec(&ack).ok()?)
+                .ok()?;
+            set_budget(reader.get_ref().get_ref())?;
+            let reply: (u8, u32, (), u8) = rmp_serde::from_read(&mut reader).ok()?;
+            if !matches!(reply, (1, EXEC_ID, (), 0)) {
+                return None;
+            }
+            Outcome::Handled
+        }
+        EditorMessage::Reply(1, EXEC_ID, (), 3) => Outcome::Declined,
+        _ => return None,
+    };
+    (Instant::now() < deadline).then_some(status)
+}
+
+fn foreground_editor_owns(mut peer: u32, foreground: u32) -> bool {
+    for _ in 0..16 {
+        if peer == foreground {
+            return true;
+        }
+        match crate::process::parent(peer) {
+            Some(parent) if parent > 1 && parent != peer => peer = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 #[derive(Debug)]
 struct Record {
     path: PathBuf,
@@ -615,7 +762,11 @@ fn pane_key_for(tmux: &str, pane: &str) -> String {
     } else {
         (tmux, "")
     };
-    let encoded = [socket.as_bytes(), pid.as_bytes(), pane.as_bytes()]
+    registry_key([socket.as_bytes(), pid.as_bytes(), pane.as_bytes()])
+}
+
+fn registry_key(fields: [&[u8]; 3]) -> String {
+    let encoded = fields
         .into_iter()
         .enumerate()
         .flat_map(|(index, bytes)| {

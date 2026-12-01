@@ -456,6 +456,55 @@ function M.new(options)
     return ctx.route("tab-move", direction)
   end
 
+  -- This callback handles only the application layer. A decline leaves the
+  -- native Herdr client that sent the gesture in charge of its own fallback.
+  function ctx.herdr_tab(pid, pane, socket, action, direction, issued, expires, channel, commit)
+    local function eligible()
+      local mode = vim.fn.mode()
+      local seconds, micros = (vim.uv or vim.loop).gettimeofday()
+      local now = seconds * 1000000 + micros
+      return in_herdr()
+        and vim.fn.getpid() == pid
+        and vim.env.HERDR_PANE_ID == pane
+        and vim.env.HERDR_SOCKET_PATH == socket
+        and vim.bo.filetype ~= "fzf"
+        and (mode == "n" or mode == "i")
+        and now >= issued
+        and now < expires
+    end
+    if not eligible() or type(channel) ~= "number" or type(commit) ~= "string" then
+      return 1
+    end
+    local navigate
+    if action == "tab-select" and (direction == "previous" or direction == "next") then
+      navigate = ctx.application.tab_select
+    elseif action == "tab-move" and (direction == "left" or direction == "right") then
+      navigate = ctx.application.tab_move
+    end
+    if type(navigate) ~= "function" then
+      return 1
+    end
+    if ctx.application_count() <= 1 then
+      return 3
+    end
+    local window, buffer = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+    -- The original request may outlive its sender. Confirm on the very same
+    -- RPC channel, then recheck editor state because Neovim can process other
+    -- events while waiting for this reply.
+    local ok, confirmed = pcall(vim.rpcrequest, channel, commit)
+    if
+      not ok
+      or confirmed ~= true
+      or not eligible()
+      or window ~= vim.api.nvim_get_current_win()
+      or buffer ~= vim.api.nvim_get_current_buf()
+      or ctx.application_count() <= 1
+    then
+      return 1
+    end
+    return navigate(direction) == false and 1 or 0
+  end
+
   local function keycode(keys)
     -- nvim_replace_termcodes is the stable API across every Neovim release
     -- Termnav supports. Using it directly also avoids a version branch in this
@@ -493,6 +542,10 @@ function M.new(options)
   function ctx.setup()
     if not ctx.mappings then
       return
+    end
+    if in_herdr() then
+      -- selene: allow(global_usage)
+      _G.termnav_herdr_tab = ctx.herdr_tab
     end
 
     for direction, spec in pairs(pane_directions) do

@@ -81,6 +81,16 @@ local function pane_key()
     local socket, server_pid = tmux_identity()
     return registry_key(socket .. "\0" .. server_pid .. "\0" .. pane)
   end
+  local herdr_socket, herdr_pane = vim.env.HERDR_SOCKET_PATH, vim.env.HERDR_PANE_ID
+  if
+    vim.env.HERDR_ENV == "1"
+    and herdr_socket
+    and herdr_socket:match("^/")
+    and herdr_pane
+    and herdr_pane ~= ""
+  then
+    return registry_key("herdr\0" .. herdr_socket .. "\0" .. herdr_pane)
+  end
   return registry_key("\0\0" .. tostring(vim.fn.getpid()))
 end
 

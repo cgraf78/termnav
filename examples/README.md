@@ -79,6 +79,10 @@ The profile does not change native close confirmations or import tmux copy
 mode, shell-prompt marks, image paste, or nested-mux keys. Those actions use
 different native behavior or depend on tmux-specific routing and state.
 
+The optional tab handoff preview is documented in the source checkout under
+`test/support/herdr-tab-preview`. It requires a compatible Herdr client
+and is not enabled by this profile.
+
 ## Custom Ctrl-click tokens
 
 Copy

@@ -26,6 +26,7 @@ const RESPONSE_LIMIT: u64 = 1 << 20;
 pub(crate) enum Origin {
     Key,
     Editor,
+    Client,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,35 +122,67 @@ struct Focus {
 
 /// Route a directional pane key without falling back to tmux or a TTY.
 pub(crate) fn navigate(origin: Origin, action: Action, direction: Direction) -> Outcome {
+    if matches!(origin, Origin::Client) {
+        return consult(action, direction).unwrap_or(Outcome::Error);
+    }
     if action != Action::PaneSelect {
         return Outcome::Declined;
     }
     route(origin, direction).unwrap_or(Outcome::Error)
 }
 
-fn route(origin: Origin, direction: Direction) -> Option<Outcome> {
-    let server_key = matches!(origin, Origin::Key);
-    let pane_var = if server_key {
-        "HERDR_ACTIVE_PANE_ID"
-    } else {
+fn source(origin: Origin) -> Option<(String, Endpoint)> {
+    let pane_var = if matches!(origin, Origin::Editor) {
         "HERDR_PANE_ID"
+    } else {
+        "HERDR_ACTIVE_PANE_ID"
     };
     let pane = env::var(pane_var).ok()?;
     let path = PathBuf::from(env::var_os("HERDR_SOCKET_PATH")?);
     if !valid_pane(&pane) || !path.is_absolute() {
         return None;
     }
-    let mut api = Endpoint { path, peer: None };
+    Some((pane, Endpoint { path, peer: None }))
+}
+
+fn foreground(api: &mut Endpoint, pane: &str, server_key: bool) -> Option<Vec<Foreground>> {
     let Reply::PaneProcessInfo { process_info } =
-        api.request("pane.process_info", json!({"pane_id": &pane}), server_key)?
+        api.request("pane.process_info", json!({"pane_id": pane}), server_key)?
     else {
         return None;
     };
     if process_info.pane_id != pane || process_info.foreground_processes.is_empty() {
         return None;
     }
-    let editor_pids = process_info
-        .foreground_processes
+    Some(process_info.foreground_processes)
+}
+
+fn consult(action: Action, direction: Direction) -> Option<Outcome> {
+    if !matches!(action, Action::TabSelect | Action::TabMove) {
+        return None;
+    }
+    let (pane, mut api) = source(Origin::Client)?;
+    let editors = foreground(&mut api, &pane, false)?
+        .into_iter()
+        .filter(|process| vim(&process.name))
+        .collect::<Vec<_>>();
+    match editors.as_slice() {
+        [] => Some(Outcome::Declined),
+        [editor] if editor.pid > 1 => crate::nvim::open::consult_herdr_tab(
+            editor.pid,
+            &pane,
+            &api.path,
+            action.as_str(),
+            direction.as_str(),
+        ),
+        _ => None,
+    }
+}
+
+fn route(origin: Origin, direction: Direction) -> Option<Outcome> {
+    let (pane, mut api) = source(origin)?;
+    let server_key = matches!(origin, Origin::Key);
+    let editor_pids = foreground(&mut api, &pane, server_key)?
         .iter()
         .filter(|process| vim(&process.name))
         .map(|process| process.pid)
@@ -229,7 +262,7 @@ fn ancestor(owners: &[u32]) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn peer_pid(stream: &UnixStream) -> Option<u32> {
+pub(crate) fn peer_pid(stream: &UnixStream) -> Option<u32> {
     let mut credentials = libc::ucred {
         pid: 0,
         uid: 0,
@@ -254,7 +287,7 @@ fn peer_pid(stream: &UnixStream) -> Option<u32> {
 }
 
 #[cfg(target_os = "macos")]
-fn peer_pid(stream: &UnixStream) -> Option<u32> {
+pub(crate) fn peer_pid(stream: &UnixStream) -> Option<u32> {
     let (mut uid, mut gid) = (0, 0);
     // Check the UID of the connected peer, not just the filesystem entry.
     if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
@@ -278,6 +311,6 @@ fn peer_pid(stream: &UnixStream) -> Option<u32> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-fn peer_pid(_: &UnixStream) -> Option<u32> {
+pub(crate) fn peer_pid(_: &UnixStream) -> Option<u32> {
     None
 }

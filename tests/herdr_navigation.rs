@@ -40,6 +40,17 @@ impl Fixture {
         command
     }
 
+    fn tab_client(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_termnav"));
+        command
+            .env_clear()
+            .env("XDG_STATE_HOME", &self.root)
+            .env("HERDR_SOCKET_PATH", self.root.join("herdr.sock"))
+            .env("HERDR_ACTIVE_PANE_ID", "w1:p2")
+            .args(["navigate", "--herdr-client", "tab-select", "next"]);
+        command
+    }
+
     fn run(&self, mut command: Command, results: &[Value]) -> (Output, Vec<Value>) {
         self.run_with(&mut command, results, || {})
     }
@@ -188,6 +199,31 @@ fn herdr_flags_reject_continuation_emission() {
     let (output, requests) = fixture.run(command, &[]);
     code(&output, 2);
     assert!(requests.is_empty());
+}
+
+#[test]
+fn herdr_client_may_decline_an_exact_shell_without_mutating_the_server() {
+    let fixture = Fixture::new();
+    let (output, requests) = fixture.run(fixture.tab_client(), &[info("w1:p2", "zsh", 7)]);
+    code(&output, 3);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["method"], "pane.process_info");
+}
+
+#[test]
+fn herdr_tab_client_does_not_decline_an_unregistered_editor() {
+    let fixture = Fixture::new();
+    let (output, requests) = fixture.run(fixture.tab_client(), &[info("w1:p2", "nvim", 7)]);
+    code(&output, 1);
+    assert_eq!(requests.len(), 1);
+}
+
+#[test]
+fn herdr_tab_client_rejects_a_stale_pane_without_fallback() {
+    let fixture = Fixture::new();
+    let (output, requests) = fixture.run(fixture.tab_client(), &[info("w1:p3", "zsh", 7)]);
+    code(&output, 1);
+    assert_eq!(requests.len(), 1);
 }
 
 #[test]
