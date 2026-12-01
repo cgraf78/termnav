@@ -61,8 +61,10 @@ the Ctrl-h/j/k/l handoff needs the matching Termnav executable and Neovim
 adapter. With the default Ctrl+B prefix, `"` opens below and `%` opens
 to the right. The same prefix accepts `,` to rename a tab, `d` to detach, and
 `Ctrl+A` to open Go To. Use prefix then `p` or `n` to switch tabs and prefix
-then `{` or `}` to reorder them. Your terminal's own tab shortcuts stay
-separate. The adapter does not forward requests across those boundaries.
+then `{` or `}` to reorder them. When the outer terminal forwards them, use
+`Ctrl+Tab` / `Ctrl+Shift+Tab` for next / previous and `Alt+Shift+[` / `Alt+Shift+]`
+to move the current Herdr tab left / right. These are native Herdr actions.
+They don't fall through to Neovim, a nested multiplexer, or the outer terminal.
 
 On Unix, prefix then `g` opens a scratch login shell and `G` opens lazygit
 in the current pane's working directory. Both use native popups rather than

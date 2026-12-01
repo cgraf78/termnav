@@ -19,6 +19,7 @@ local user_vars = {
 -- it. Consumers still read this state only through route helpers.
 local shell_user_vars = {
   tmux = "TERMNAV_TMUX",
+  herdr_tabs = "TERMNAV_HERDR_TABS",
 }
 
 -- Schemes TERMNAV_OPEN_URL may hand to the desktop opener. This mirrors
@@ -184,6 +185,23 @@ function M.new(wezterm, options)
     end
 
     return tmux_owner(pane, pane:get_user_vars() or {})
+  end
+
+  --- Return true only in the outer PTY of a managed stock Herdr client.
+  function routes.is_herdr(pane)
+    if
+      not pane
+      or type(pane.get_user_vars) ~= "function"
+      or type(pane.is_alt_screen_active) ~= "function"
+    then
+      return false
+    end
+    local vars = pane:get_user_vars() or {}
+    -- The marker is advisory. Never consume these keys at a prompt after
+    -- an interrupted attachment or on behalf of a surrounding tmux client.
+    return vars[shell_user_vars.herdr_tabs] == "true"
+      and pane:is_alt_screen_active()
+      and not tmux_owner(pane, vars)
   end
 
   function routes.terminal_owner(pane)

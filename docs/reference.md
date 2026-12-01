@@ -579,6 +579,13 @@ inherited tmux pane or another client.
 The example also maps prefix then `"` to split below and prefix then `%` to
 split right. These are Herdr's native split actions and do not invoke Termnav.
 
+The profile uses native Herdr actions for tab selection and reordering.
+When forwarded by the outer terminal, `Ctrl+Tab` selects the next Herdr
+tab, `Ctrl+Shift+Tab` selects the previous one, and `Alt+Shift+[` / `Alt+Shift+]`
+move the current Herdr tab left / right. The prefixed `n`, `p`, `{`, and `}`
+still work. None of these gestures is routed to Neovim, a nested multiplexer,
+or the outer terminal by the stock profile.
+
 On Unix, prefix then `g` opens a scratch login shell (80% wide, 75% high),
 and prefix then `G` opens lazygit (90% wide and high). Herdr sizes both
 against its pane area and starts them in the invoking pane's working
@@ -605,10 +612,9 @@ defining the array twice. This does not change tab labels or add numbers.
 Herdr pane focus is shared by clients viewing the same tab. The adapter does
 not move clients viewing another tab. Herdr starts shell keybindings
 asynchronously, so very fast repeats can share a source pane rather than
-advancing once per press. The adapter does not implement client-scoped tab
-selection, tab reordering, or a return hop to WezTerm. Keep native Herdr tab
-and workspace keys and separate terminal tab shortcuts. Do not substitute
-Herdr's session-wide tab-focus API for a return to the originating client.
+advancing once per press. The pane adapter has no tab routing or return hop
+to WezTerm. Do not substitute Herdr's session-wide tab-focus API for a return
+to the originating client.
 The Herdr adapter does not traverse nested multiplexers or follow old editor
 pane IDs after a move to another workspace.
 

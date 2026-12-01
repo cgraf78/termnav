@@ -500,25 +500,47 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         consult("w1:p1", "tab-move", "left", 0)
         consult("w1:p1", "tab-move", "right", 0)
         assert focused() == "w1:p1"
-        # Reordering a tab is native when the user presses the Herdr prefix.
-        # Three tabs distinguish wrapping in either direction from a swap.
-        api("tab", "create", "--label", "Third-tab", "--no-focus", "--workspace", "w1")
+        created = api("tab", "create", "--label", "Third-tab", "--no-focus", "--workspace", "w1")
+        third = created["root_pane"]["pane_id"]
         wait("third tab rendered", lambda: b"Third-tab" in clients[first][1])
-        os.write(first, b"\x02\x1b[91:123;2u")
+        editor_tabs = tab_trace.read_text(encoding="utf-8")
+        # With Neovim still open on two application tabs, stock Herdr takes
+        # the forwarded chords itself. They must not change the editor tab.
+        for key, pane, marker in (
+            (b"\x1b[9;5u", "w1:p2", "TN-CTRL-TAB"),
+            (b"\x1b[9;5u", third, "TN-CTRL-TAB-AGAIN"),
+            (b"\x1b[9;6u", "w1:p2", "TN-CTRL-SHIFT-TAB"),
+            (b"\x02n", third, "TN-PREFIX-NEXT"),
+            (b"\x02p", "w1:p2", "TN-PREFIX-PREV"),
+        ):
+            os.write(first, key)
+            wait_for_pane_input(first, pane, marker)
+        os.write(first, b"\x02p")
         wait(
-            "Herdr prefix brace reorders and wraps the first tab",
-            lambda: tab_labels() == ["Other-tab", "Third-tab", "Pane-test"],
+            "prefix p returns to the editor's Herdr tab",
+            lambda: api("tab", "get", "w1:t1")["tab"]["focused"],
         )
-        # Start another key check from a newly loaded ordering, independent
-        # of how quickly the first client's asynchronous response paints.
-        detach(first)
-        first = attach()
-        wait("client reloads the reordered tabs", lambda: b"Pane-test" in clients[first][1])
-        os.write(first, b"\x02\x1b[93:125;2u")
-        wait(
-            "opposite prefix brace wraps back to the front",
-            lambda: tab_labels() == ["Pane-test", "Other-tab", "Third-tab"],
-        )
+        assert tab_trace.read_text(encoding="utf-8") == editor_tabs
+
+        # Three tabs distinguish wrapping in either direction from a swap.
+        # Each fresh attachment has the server's current tab and ordering,
+        # independent of when a previous key repainted the old client.
+        initial_order = ["Pane-test", "Other-tab", "Third-tab"]
+        wrapped_order = ["Other-tab", "Third-tab", "Pane-test"]
+        for key, label, expected in (
+            (b"\x1b{", "Alt+Shift+[ wraps left", wrapped_order),
+            (b"\x1b}", "Alt+Shift+] wraps right", initial_order),
+            (b"\x02\x1b[91:123;2u", "prefix opening brace wraps left", wrapped_order),
+            (b"\x02\x1b[93:125;2u", "prefix closing brace wraps right", initial_order),
+        ):
+            detach(first)
+            first = attach()
+            wait(
+                "client reloads the layout before the next reorder",
+                lambda client=first: b"Pane-test" in clients[client][1],
+            )
+            os.write(first, key)
+            wait(label, lambda expected=expected: tab_labels() == expected)
         os.write(first, b"\x02,")
         wait("prefix comma opens tab rename", lambda: b"rename tab" in clients[first][1])
         os.write(first, b"\x15Renamed\r")
@@ -546,14 +568,6 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         branches = git(checkout, "show-ref", "--heads")
         project = api("workspace", "create", "--cwd", str(checkout), "--no-focus")
         project_pane = project["root_pane"]["pane_id"]
-        third_tab = next(
-            tab["tab_id"]
-            for tab in api("tab", "list", "--workspace", "w1")["tabs"]
-            if tab["label"] == "Third-tab"
-        )
-        third = next(
-            pane["pane_id"] for pane in api("pane", "list")["panes"] if pane["tab_id"] == third_tab
-        )
         # Only report state on fixture shells. Cycling should navigate to
         # already running panes, not launch an agent or make a model request.
         for pane, agent, state in (

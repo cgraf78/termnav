@@ -2,10 +2,10 @@
 
 This source-only experiment lets the same keys try Neovim first, then Herdr,
 then the particular WezTerm tab that received the key. It covers Ctrl+Tab,
-Ctrl+Shift+Tab, and Alt+Shift+[ or ]. The normal Termnav and Herdr setup stays
-as it is. In cgraf78 dotfiles, `DOTFILES_MUX=herdr` selects the stock Herdr
-workflow and does not enable this experiment. Use a dedicated WezTerm
-configuration and a disposable session.
+Ctrl+Shift+Tab, and Alt+Shift+[ or ]. The ordinary Termnav profile binds
+these keys to stock Herdr tab actions only. In cgraf78 dotfiles,
+`DOTFILES_MUX=herdr` does not enable this experiment. Use a dedicated
+WezTerm configuration and a disposable session.
 
 | Active layer | What happens |
 | --- | --- |
@@ -36,8 +36,9 @@ python3 scripts/test_termnav_tab_handoff.py target/debug/herdr
 Give the fixture separate HOME and XDG directories and a unique session
 name. Keep all attachments for this trial on the same test config and
 session. The debug binary reads `$XDG_CONFIG_HOME/herdr-dev/config.toml`.
-The release binary reads `$XDG_CONFIG_HOME/herdr/config.toml`. Add these
-keys to its existing `[keys]` table.
+The release binary reads `$XDG_CONFIG_HOME/herdr/config.toml`. In the trial
+config, use these entries in the existing `[keys]` table instead of any
+corresponding entries from the normal profile.
 
 ```toml
 next_tab = "ctrl+tab"
