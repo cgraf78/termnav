@@ -1,5 +1,7 @@
 """Verify the managed Herdr owner's scope and clean exit on real PTYs."""
 
+from __future__ import annotations
+
 import errno
 import os
 import pty
@@ -112,7 +114,9 @@ def verify(launcher: str, home: Path) -> None:
     # Job control keeps the background process's stdin on the PTY, so
     # isatty alone cannot establish that its keys belong to this job.
     background = [bash, "-c", 'set -m; "$@" & wait "$!"', "background", *command]
-    assert launch(background, env) == b"child=two words"
+    output = launch(background, env)
+    # Some Bash releases also print a job-control exit notification.
+    assert b"child=two words" in output and b"SetUserVar=TERMNAV_HERDR_TABS" not in output, output
     for override in ({"TMUX": "/ignored"}, {"TERM": "tmux-256color"}, {"HERDR_ENV": "1"}):
         assert launch(command, env | override) == b"child=two words", override
     assert (
