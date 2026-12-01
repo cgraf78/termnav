@@ -729,6 +729,10 @@ print("ok")
 EOF
 user_var_protocol_output=$(_run_lua "$user_var_protocol_test" "$nvim_setup" "$wezterm_routes")
 _assert_eq "wezterm/nvim user-var protocol tables stay in sync" "ok" "$user_var_protocol_output"
+herdr_tabs_output=$(_run_lua "$TERMNAV_TEST_DIR/support/herdr-wezterm-tabs.lua" \
+  "$TERMNAV_ROOT/lib/termnav/wezterm/herdr-tabs.lua")
+_assert_eq "Herdr tab replies stay in the initiating WezTerm client" \
+  "PASS exact Herdr attachment, typed acknowledgements, and fail-closed replay/timeout" "$herdr_tabs_output"
 
 hyperlink_api_test=$(_tmpdir)/hyperlink-api-test.lua
 cat >"$hyperlink_api_test" <<'EOF'

@@ -611,9 +611,17 @@ pane bindings, and Herdr's previous pane can come from another tab. The
 example does not copy those tmux aliases, or its copy-mode history hooks,
 prompt marks, image-paste triggers, or nested-multiplexer relay keys.
 
-With Herdr and Neovim installed, verify the split keys, pane handoff and
-popup behavior with two real clients in isolated state from a source
-checkout. Pass the actual Neovim executable if `nvim` is a shell wrapper:
+The separate [client-scoped tab handoff preview](../test/support/herdr-tab-preview/README.md)
+prototypes tab selection and reordering in WezTerm with a patched Herdr TUI.
+It is not part of the ordinary Herdr profile. The preview uses
+`termnav navigate --herdr-client tab-select|tab-move DIRECTION` for an
+exact editor consultation. It never asks the Herdr server to change tabs.
+Status 3 is a confirmed decline. Status 1 is ambiguous or unavailable and
+the client must not try another target.
+
+With Herdr and Neovim installed, verify splits, pane handoff, popup behavior
+and editor consultation with two real clients in isolated state. Pass the
+actual Neovim executable if `nvim` is a shell wrapper:
 
 ```sh
 cargo build --locked

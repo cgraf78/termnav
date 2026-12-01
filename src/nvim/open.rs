@@ -13,7 +13,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const HERDR_TAB_RPC_BUDGET: Duration = Duration::from_millis(120);
 
 /// User-facing invocation mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -413,6 +415,95 @@ fn state_directory() -> Option<PathBuf> {
     Some(base.join("nvim-tmux-open"))
 }
 
+/// Consult only the editor identified by Herdr as this client's foreground.
+/// Uncertain identity, a missing callback, and RPC errors are not declines.
+pub(crate) fn consult_herdr_tab(
+    pid: u32,
+    pane: &str,
+    herdr_socket: &Path,
+    action: &str,
+    direction: &str,
+) -> Option<crate::navigation::Outcome> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let registry = state_directory()?.join("registry");
+    // Unlike the file opener, never consult the current or newest editor.
+    // Neovim's TUI launches a separate RPC-owning editor process. A private
+    // registration scoped to the Herdr socket and pane is only a candidate:
+    // prove the actual socket peer belongs to the foreground editor below.
+    let scoped = registry.join("panes").join(registry_key([
+        b"herdr",
+        herdr_socket.as_os_str().as_encoded_bytes(),
+        pane.as_bytes(),
+    ]));
+    let mut seen = HashSet::new();
+    let mut sockets = owner_records(&scoped.join("owners"), &registry)
+        .into_iter()
+        .map(|record| record.socket)
+        .filter(|socket| socket.is_absolute() && socket_is_unix(socket))
+        .filter(|socket| seen.insert(socket.clone()))
+        .filter_map(|socket| {
+            let stream = UnixStream::connect(socket).ok()?;
+            let peer = crate::navigation::herdr::peer_pid(&stream)?;
+            foreground_editor_owns(peer, pid).then_some((stream, peer))
+        })
+        .collect::<Vec<_>>();
+    if sockets.len() != 1 {
+        return None;
+    }
+    let (mut stream, peer) = sockets.pop()?;
+    // Send and receive on the attested socket, rather than reopening a
+    // pathname that could now refer to a different peer.
+    stream.set_read_timeout(Some(HERDR_TAB_RPC_BUDGET)).ok()?;
+    stream.set_write_timeout(Some(HERDR_TAB_RPC_BUDGET)).ok()?;
+    let issued = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_micros();
+    let expires = issued.checked_add(HERDR_TAB_RPC_BUDGET.as_micros())?;
+    const REQUEST_ID: u32 = 1;
+    let request = (
+        0_u8,
+        REQUEST_ID,
+        "nvim_exec_lua",
+        (
+            "return _G.termnav_herdr_tab(...)",
+            (
+                peer,
+                pane,
+                herdr_socket.to_str()?,
+                action,
+                direction,
+                u64::try_from(issued).ok()?,
+                u64::try_from(expires).ok()?,
+            ),
+        ),
+    );
+    let bytes = rmp_serde::to_vec(&request).ok()?;
+    stream.write_all(&bytes).ok()?;
+    let (kind, id, (), status): (u8, u32, (), u8) = rmp_serde::from_read(stream.take(4096)).ok()?;
+    use crate::navigation::Outcome;
+    match (kind, id, status) {
+        (1, REQUEST_ID, 0) => Some(Outcome::Handled),
+        (1, REQUEST_ID, 3) => Some(Outcome::Declined),
+        _ => None,
+    }
+}
+
+fn foreground_editor_owns(mut peer: u32, foreground: u32) -> bool {
+    for _ in 0..16 {
+        if peer == foreground {
+            return true;
+        }
+        match crate::process::parent(peer) {
+            Some(parent) if parent > 1 && parent != peer => peer = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 #[derive(Debug)]
 struct Record {
     path: PathBuf,
@@ -615,7 +706,11 @@ fn pane_key_for(tmux: &str, pane: &str) -> String {
     } else {
         (tmux, "")
     };
-    let encoded = [socket.as_bytes(), pid.as_bytes(), pane.as_bytes()]
+    registry_key([socket.as_bytes(), pid.as_bytes(), pane.as_bytes()])
+}
+
+fn registry_key(fields: [&[u8]; 3]) -> String {
+    let encoded = fields
         .into_iter()
         .enumerate()
         .flat_map(|(index, bytes)| {

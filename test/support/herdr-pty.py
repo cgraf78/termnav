@@ -26,7 +26,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     # The missing-lazygit case must not depend on which packages are installed
     # on the test host. Only the tools the fixture uses belong on the server PATH.
     (fixture_bin / "termnav").symlink_to(termnav)
-    for tool in ("bash", "ps", "stty"):
+    for tool in ("bash", "ps", "sleep", "stty"):
         executable = shutil.which(tool)
         assert executable is not None, f"fixture requires {tool}"
         (fixture_bin / tool).symlink_to(executable)
@@ -61,13 +61,20 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         encoding="utf-8",
     )
     trace = root / "editor.trace"
+    tab_trace = root / "tabs.trace"
+    blocked = root / "blocked"
+    resumed = root / "resumed"
     vimrc = root / "init.lua"
     vimrc.write_text(
         f"local nav = dofile({json.dumps(str(repo / 'lib/termnav/nvim/navigation.lua'))}).new()\n"
         'nav.setup()\nvim.cmd("rightbelow vsplit")\nvim.cmd("wincmd h")\n'
+        f"dofile({json.dumps(str(repo / 'lib/termnav/nvim/nvim-tmux-open.lua'))}).setup()\n"
         f"local trace = {json.dumps(str(trace))}\n"
         'vim.api.nvim_create_autocmd({"WinEnter", "VimEnter"}, {callback=function() '
-        'vim.fn.writefile({tostring(vim.fn.winnr())}, trace, "a") end})\n',
+        'vim.fn.writefile({tostring(vim.fn.winnr())}, trace, "a") end})\n'
+        f"local tab_trace = {json.dumps(str(tab_trace))}\n"
+        "vim.api.nvim_create_autocmd('TabEnter', {callback=function() "
+        'vim.fn.writefile({tostring(vim.fn.tabpagenr())}, tab_trace, "a") end})\n',
         encoding="utf-8",
     )
     # pane.run accepts a shell command, so put the test editor argv in a
@@ -223,6 +230,25 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         """Run Git with an isolated config and no network in the fixture repo."""
         return subprocess.check_output(["git", *args], env=env, cwd=checkout, timeout=3)
 
+    def consult(pane, action, direction, expected):
+        result = subprocess.run(
+            [str(termnav), "navigate", "--herdr-client", action, direction],
+            env={
+                **env,
+                "HERDR_ACTIVE_PANE_ID": pane,
+                "HERDR_SOCKET_PATH": str(root / "config/herdr/sessions/test/herdr.sock"),
+            },
+            cwd=root,
+            timeout=2,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == expected, (
+            result,
+            api("pane", "process-info", "--pane", pane),
+            list((root / "state").rglob("*")),
+        )
+
     subprocess.run(command + ["config", "check"], env=env, cwd=root, timeout=2, check=True)
     server = subprocess.Popen(
         command + ["server"],
@@ -353,6 +379,40 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         )
         os.write(first, b"\x1b[104;5u")
         wait("Ctrl+H returns from the Herdr shell into Neovim", lambda: focused() == "w1:p1")
+        consult("w1:p1", "tab-select", "next", 3)
+        consult("w1:p2", "tab-select", "next", 3)
+        consult("w1:pe", "tab-select", "next", 1)
+        print("PASS single-tab Neovim and shell decline; missing pane does not", flush=True)
+        os.write(first, b":tabnew\r")
+        wait(
+            "Neovim opens a second application tab",
+            lambda: tab_trace.read_text(encoding="utf-8").splitlines()[-1] == "2",
+        )
+        consult("w1:p1", "tab-select", "next", 0)
+        wait(
+            "exact editor wraps to its first tab without changing Herdr focus",
+            lambda: tab_trace.read_text(encoding="utf-8").splitlines()[-1] == "1",
+        )
+        before = tab_trace.read_text(encoding="utf-8")
+        os.write(
+            first,
+            (
+                f":lua vim.fn.writefile({{'active'}}, {json.dumps(str(blocked))}); "
+                "os.execute('sleep 0.6'); "
+                f"vim.fn.writefile({{'ready'}}, {json.dumps(str(resumed))})\r"
+            ).encode(),
+        )
+        wait("editor has entered a command that blocks its RPC loop", blocked.is_file)
+        consult("w1:p1", "tab-select", "next", 1)
+        wait("busy editor resumes", resumed.is_file)
+        consult("w1:p1", "tab-select", "next", 0)
+        assert tab_trace.read_text(encoding="utf-8") == before + "2\n"
+        print("PASS expired editor requests cannot mutate tabs after a timeout", flush=True)
+        consult("w1:p1", "tab-select", "next", 0)
+        consult("w1:p1", "tab-select", "previous", 0)
+        consult("w1:p1", "tab-move", "left", 0)
+        consult("w1:p1", "tab-move", "right", 0)
+        assert focused() == "w1:p1"
         # Reordering a tab is native when the user presses the Herdr prefix.
         # Three tabs distinguish wrapping in either direction from a swap.
         api("tab", "create", "--label", "Third-tab", "--no-focus", "--workspace", "w1")

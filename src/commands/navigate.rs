@@ -30,6 +30,7 @@ options:
   --tty PATH           terminal for requests outside tmux (default /dev/tty)
   --herdr-key          route a Herdr shell key binding within its captured pane
   --herdr-pane         route a verified editor edge within its Herdr pane
+  --herdr-client       consult the exact Neovim pane for a client-owned tab key
 "#;
 
 #[derive(Default)]
@@ -177,14 +178,14 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                 options.emit_continuation = true;
                 index += 1;
             }
-            "--herdr-key" | "--herdr-pane" => {
+            "--herdr-key" | "--herdr-pane" | "--herdr-client" => {
                 if options.herdr.is_some() {
                     return Err("select one Herdr origin".to_owned());
                 }
-                options.herdr = Some(if argument == "--herdr-key" {
-                    Origin::Key
-                } else {
-                    Origin::Editor
+                options.herdr = Some(match argument.as_str() {
+                    "--herdr-key" => Origin::Key,
+                    "--herdr-pane" => Origin::Editor,
+                    _ => Origin::Client,
                 });
                 index += 1;
             }

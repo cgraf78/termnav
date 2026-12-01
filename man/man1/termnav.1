@@ -119,6 +119,16 @@ the captured Herdr pane. The second hands an editor edge to its own pane.
 They verify the local Herdr socket and never fall back to tmux or the outer
 terminal. Other actions decline. Do not combine either with tmux, TTY, or
 continuation options.
+.IP
+.B --herdr-client
+is an opt-in consultation helper for an experimental Herdr TUI.
+With
+.B tab-select
+or
+.B tab-move
+it asks only the foreground Neovim in the captured pane. An unambiguous
+decline returns 3. Uncertainty returns 1 and must not trigger another target.
+This flag never changes tabs in the Herdr server or in an outer terminal.
 .TP
 .B relay send
 Uses pane-select, tab-select, and tab-move with their navigation directions and
