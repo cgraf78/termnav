@@ -15,6 +15,7 @@ import sys
 import tempfile
 import termios
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -64,6 +65,10 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     tab_trace = root / "tabs.trace"
     blocked = root / "blocked"
     resumed = root / "resumed"
+    cancel_arm = root / "cancel-arm"
+    cancel_entered = root / "cancel-entered"
+    cancel_release = root / "cancel-release"
+    cancel_status = root / "cancel-status"
     vimrc = root / "init.lua"
     vimrc.write_text(
         f"local nav = dofile({json.dumps(str(repo / 'lib/termnav/nvim/navigation.lua'))}).new()\n"
@@ -74,7 +79,24 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         'vim.fn.writefile({tostring(vim.fn.winnr())}, trace, "a") end})\n'
         f"local tab_trace = {json.dumps(str(tab_trace))}\n"
         "vim.api.nvim_create_autocmd('TabEnter', {callback=function() "
-        'vim.fn.writefile({tostring(vim.fn.tabpagenr())}, tab_trace, "a") end})\n',
+        'vim.fn.writefile({tostring(vim.fn.tabpagenr())}, tab_trace, "a") end})\n'
+        f"local arm, entered, release, status = {json.dumps(str(cancel_arm))}, "
+        f"{json.dumps(str(cancel_entered))}, {json.dumps(str(cancel_release))}, "
+        f"{json.dumps(str(cancel_status))}\n"
+        "local tab = _G.termnav_herdr_tab\n"
+        "_G.termnav_herdr_tab = function(...)\n"
+        "  if vim.fn.filereadable(arm) ~= 1 then return tab(...) end\n"
+        "  local expires = select(7, ...)\n"
+        "  vim.fn.delete(arm)\n"
+        "  vim.fn.writefile({'entered'}, entered)\n"
+        "  local released = vim.wait(80, function()\n"
+        "    return vim.fn.filereadable(release) == 1\n"
+        "  end, 1)\n"
+        "  local seconds, micros = (vim.uv or vim.loop).gettimeofday()\n"
+        "  local in_lease = seconds * 1000000 + micros < expires\n"
+        "  vim.fn.writefile({tostring(released and in_lease), tostring(tab(...))}, status)\n"
+        "  return 1\n"
+        "end\n",
         encoding="utf-8",
     )
     # pane.run accepts a shell command, so put the test editor argv in a
@@ -230,8 +252,9 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         """Run Git with an isolated config and no network in the fixture repo."""
         return subprocess.check_output(["git", *args], env=env, cwd=checkout, timeout=3)
 
-    def consult(pane, action, direction, expected):
-        result = subprocess.run(
+    @contextmanager
+    def start_consult(pane, action, direction):
+        helper = subprocess.Popen(
             [str(termnav), "navigate", "--herdr-client", action, direction],
             env={
                 **env,
@@ -239,15 +262,25 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
                 "HERDR_SOCKET_PATH": str(root / "config/herdr/sessions/test/herdr.sock"),
             },
             cwd=root,
-            timeout=2,
-            capture_output=True,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
-        assert result.returncode == expected, (
-            result,
-            api("pane", "process-info", "--pane", pane),
-            list((root / "state").rglob("*")),
-        )
+        try:
+            yield helper
+        finally:
+            if helper.poll() is None:
+                helper.kill()
+            helper.communicate(timeout=2)
+
+    def consult(pane, action, direction, expected):
+        with start_consult(pane, action, direction) as helper:
+            output = helper.communicate(timeout=2)
+            assert helper.returncode == expected, (
+                helper.returncode,
+                output,
+                api("pane", "process-info", "--pane", pane),
+                list((root / "state").rglob("*")),
+            )
 
     subprocess.run(command + ["config", "check"], env=env, cwd=root, timeout=2, check=True)
     server = subprocess.Popen(
@@ -393,6 +426,20 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
             "exact editor wraps to its first tab without changing Herdr focus",
             lambda: tab_trace.read_text(encoding="utf-8").splitlines()[-1] == "1",
         )
+        before_cancel = tab_trace.read_text(encoding="utf-8")
+        cancel_arm.touch()
+        with start_consult("w1:p1", "tab-select", "next") as helper:
+            deadline = time.monotonic() + 0.08
+            while not cancel_entered.is_file() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert cancel_entered.is_file() and helper.poll() is None
+            helper.kill()
+            assert helper.wait(timeout=1) == -signal.SIGKILL
+            cancel_release.touch()
+        wait("editor completed the canceled callback", cancel_status.is_file)
+        assert cancel_status.read_text(encoding="utf-8") == "true\n1\n"
+        assert tab_trace.read_text(encoding="utf-8") == before_cancel
+        print("PASS disconnected helper cannot commit an editor tab operation", flush=True)
         before = tab_trace.read_text(encoding="utf-8")
         os.write(
             first,

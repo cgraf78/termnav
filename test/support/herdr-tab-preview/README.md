@@ -3,7 +3,9 @@
 This source-only experiment lets the same keys try Neovim first, then Herdr,
 then the particular WezTerm tab that received the key. It covers Ctrl+Tab,
 Ctrl+Shift+Tab, and Alt+Shift+[ or ]. The normal Termnav and Herdr setup stays
-as it is. Use a dedicated WezTerm configuration and a disposable session.
+as it is. In cgraf78 dotfiles, `DOTFILES_MUX=herdr` selects the stock Herdr
+workflow and does not enable this experiment. Use a dedicated WezTerm
+configuration and a disposable session.
 
 | Active layer | What happens |
 | --- | --- |
@@ -93,11 +95,17 @@ in-band terminal output, not an authentication protocol. Close the preview
 tab or detach and reattach after a config reload or a lost connection.
 An abrupt termination can leave the Ready variable present until the tab
 closes or a fresh client attaches. A timeout does not retry a key or act
-on a different layer.
+on a different layer. For a native Herdr tab action, the client waits for
+the server's result and its own matching tab view. If either is missing
+within its deadline, it clears readiness and requires a fresh attach.
 
 The experiment is for the local Herdr endpoint and the ordinary Neovim
 normal and insert modes. It is not a change to Herdr's own remote endpoint
-mode, ET, Moshi Chat View, Neovim terminals or fzf. Switching the outer
+mode, ET, Moshi Chat View, Neovim terminals or fzf. Selecting a nonlocal
+Herdr machine retires the bridge. Returning to Local does not rearm it
+until a fresh attach. Switching the outer
 window or Herdr projection while an action is already executing is not a
-rollback. The editor refuses work after its deadline, and WezTerm never
-applies a delayed reply to another pane or an inactive window.
+rollback. Neovim checks the deadline and asks the same helper connection to
+confirm immediately before changing tabs. A helper that disconnects before
+that confirmation cannot commit a change. WezTerm never applies a delayed
+reply to another pane or an inactive window.

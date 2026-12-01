@@ -1,6 +1,9 @@
 -- Opt-in bridge for a Herdr TUI with client-scoped tab acknowledgements.
 local M = {}
 local READY, RESULT = "TERMNAV_HERDR_TAB_READY", "TERMNAV_HERDR_TAB"
+-- The preview client can spend up to 750 ms consulting the editor helper
+-- and another 750 ms waiting for its own native tab action to be reflected.
+local REPLY_TIMEOUT_SECONDS = 1.6
 local KEYS = {
   ["select:next"] = { "\27[9;5u", 1 },
   ["select:previous"] = { "\27[9;6u", -1 },
@@ -95,7 +98,7 @@ function M.new(wezterm)
     end
     local request = { action = action, tab = tab:tab_id(), window = window:window_id() }
     state.pending = request
-    wezterm.time.call_after(1, function()
+    wezterm.time.call_after(REPLY_TIMEOUT_SECONDS, function()
       if state.pending == request then
         -- After a timeout the next reply is ambiguous. A fresh attachment is
         -- required so it cannot accidentally acknowledge a later keystroke.

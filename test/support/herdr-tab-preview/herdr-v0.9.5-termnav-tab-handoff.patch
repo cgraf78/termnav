@@ -2,7 +2,7 @@ diff --git a/scripts/test_termnav_tab_handoff.py b/scripts/test_termnav_tab_hand
 new file mode 100644
 --- /dev/null
 +++ b/scripts/test_termnav_tab_handoff.py
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,473 @@
 +"""Drive the experimental Herdr tab handoff through two real client PTYs."""
 +
 +import base64
@@ -24,9 +24,7 @@ new file mode 100644
 +from pathlib import Path
 +
 +HANDOFF = re.compile(rb"\x1b\]1337;SetUserVar=TERMNAV_HERDR_TAB=([A-Za-z0-9+/=]+)\x07")
-+READY = re.compile(
-+    rb"\x1b\]1337;SetUserVar=TERMNAV_HERDR_TAB_READY=([A-Za-z0-9+/=]*)\x07"
-+)
++READY = re.compile(rb"\x1b\]1337;SetUserVar=TERMNAV_HERDR_TAB_READY=([A-Za-z0-9+/=]*)\x07")
 +DETACH = b"\x02q"
 +NEXT = b"\x1b[9;5u"
 +PREVIOUS = b"\x1b[9;6u"
@@ -34,7 +32,7 @@ new file mode 100644
 +MOVE_RIGHT = b"\x1b[93:125;4u"
 +
 +
-+def verify(herdr: Path, root: Path) -> None:
++def verify(herdr: Path, root: Path, *, remote_only: bool = False) -> None:
 +    """Exercise precedence, isolation, statuses, and a delayed reply after blur."""
 +    env = {"PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "SHELL": "/bin/bash"}
 +    for name, child in (
@@ -53,6 +51,7 @@ new file mode 100644
 +        "onboarding = false\n[update]\nmanifest_check = false\n[keys]\n"
 +        'next_tab = "ctrl+tab"\nprevious_tab = "ctrl+shift+tab"\n'
 +        'move_tab_previous = "alt+{"\nmove_tab_next = "alt+}"\n'
++        "[remote]\nmanage_ssh_config = false\n"
 +    )
 +    for brand in ("herdr", "herdr-dev"):
 +        config = root / "config" / brand / "config.toml"
@@ -138,23 +137,15 @@ new file mode 100644
 +
 +    def calls(name: str) -> list[list[str]]:
 +        path = root / f"{name}.calls"
-+        return (
-+            [json.loads(line) for line in path.read_text().splitlines()]
-+            if path.exists()
-+            else []
-+        )
++        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 +
 +    def replies(descriptor: int) -> list[str]:
 +        return [
-+            base64.b64decode(value).decode()
-+            for value in HANDOFF.findall(clients[descriptor][1])
++            base64.b64decode(value).decode() for value in HANDOFF.findall(clients[descriptor][1])
 +        ]
 +
 +    def readiness(descriptor: int) -> list[str]:
-+        return [
-+            base64.b64decode(value).decode()
-+            for value in READY.findall(clients[descriptor][1])
-+        ]
++        return [base64.b64decode(value).decode() for value in READY.findall(clients[descriptor][1])]
 +
 +    def handoffs(descriptor: int) -> list[str]:
 +        return [reply for reply in replies(descriptor) if ":outer:" in reply]
@@ -167,6 +158,115 @@ new file mode 100644
 +            timeout,
 +        )
 +        assert replies(descriptor)[before].startswith(expected), replies(descriptor)
++
++    def check_remote_switch() -> None:
++        """Use a real second Herdr server, with a local process in place of OpenSSH."""
++        remote_env = env.copy()
++        remote_env["HERDR_SOCKET_PATH"] = str(root / "remote.sock")
++        remote_env["HOME"] = str(root / "remote-home")
++        remote_env["XDG_STATE_HOME"] = str(root / "remote-state")
++        remote_bin = Path(remote_env["HOME"]) / ".local/bin"
++        remote_bin.mkdir(parents=True)
++        (remote_bin / "herdr").symlink_to(herdr)
++        remote_env["PATH"] = f"{remote_bin}:/usr/bin:/bin"
++        ssh_bin = root / "ssh-bin"
++        ssh_bin.mkdir()
++        ssh = ssh_bin / "ssh"
++        ssh.write_text(
++            "#!/usr/bin/python3\n"
++            "import os, sys\n"
++            "assert 'fixture.invalid' in sys.argv[1:-1], sys.argv\n"
++            f"os.execve('/bin/sh', ['sh', '-c', sys.argv[-1]], {remote_env!r})\n"
++        )
++        ssh.chmod(0o700)
++        env["PATH"] = f"{ssh_bin}:/usr/bin:/bin"
++
++        def remote_api(*args: str) -> None:
++            subprocess.run(
++                [*command, *args],
++                env=remote_env,
++                cwd=root,
++                capture_output=True,
++                timeout=2,
++                check=True,
++            )
++
++        remote = subprocess.Popen(
++            [*command, "server"],
++            env=remote_env,
++            cwd=root,
++            start_new_session=True,
++            stdin=subprocess.DEVNULL,
++            stdout=subprocess.DEVNULL,
++            stderr=subprocess.DEVNULL,
++        )
++        try:
++            wait("remote Herdr fixture starts", Path(remote_env["HERDR_SOCKET_PATH"]).is_socket)
++            remote_api(
++                "workspace", "create", "--label", "Remote-Work", "--cwd", str(root), "--focus"
++            )
++            remote_api("pane", "run", "w1:p1", "printf TN-REMOTE-ONE")
++            remote_api(
++                "tab", "create", "--label", "Remote-Second", "--no-focus", "--workspace", "w1"
++            )
++            remote_api("pane", "run", "w1:p2", "printf TN-REMOTE-TWO")
++            for brand in ("herdr", "herdr-dev"):
++                profiles = Path(env["XDG_STATE_HOME"]) / brand / "client/endpoints.json"
++                profiles.parent.mkdir(parents=True, exist_ok=True)
++                profiles.write_text(
++                    json.dumps(
++                        {
++                            "version": 1,
++                            "ssh": [
++                                {
++                                    "id": "b" * 32,
++                                    "label": "Fixture-machine",
++                                    "target": "fixture.invalid",
++                                    "session": "default",
++                                    "enabled": True,
++                                }
++                            ],
++                        }
++                    )
++                )
++            switched = attach("switched")
++            wait(
++                "saved-machine workspace is online alongside the Local pane",
++                lambda: all(
++                    marker in clients[switched][1] for marker in (b"TN-TAB-ONE", b"Remote-Work")
++                ),
++                timeout=6,
++            )
++            (marker,) = readiness(switched)
++            os.write(switched, b"\x02w\x1b[B\r")
++            wait(
++                "activate the saved-machine surface",
++                lambda: b"TN-REMOTE-ONE" in clients[switched][1],
++            )
++            assert readiness(switched) == [marker, ""], (
++                "remote surface kept advertising Local READY"
++            )
++            # A coherent frame can paint before the native handoff opens its
++            # input fence. Confirm real PTY input before testing the next key.
++            deadline = time.monotonic() + 3
++            while b"TN-REMOTE-INPUT" not in clients[switched][1] and time.monotonic() < deadline:
++                os.write(switched, b"printf 'TN-REMOTE-%s\\n' INPUT\r")
++                drain(0.05)
++            assert b"TN-REMOTE-INPUT" in clients[switched][1], "remote input fence did not open"
++            os.write(switched, NEXT)
++            wait("remote next tab is native", lambda: b"TN-REMOTE-TWO" in clients[switched][1])
++            assert not replies(switched) and not calls("switched")
++            clients[switched][1].clear()
++            os.write(switched, b"\x02w\x1b[A\r")
++            wait("return to Local", lambda: b"TN-TAB-ONE" in clients[switched][1])
++            assert not readiness(switched), "returning to Local unexpectedly re-armed the bridge"
++        finally:
++            remote.terminate()
++            try:
++                remote.wait(timeout=2)
++            except subprocess.TimeoutExpired:
++                remote.kill()
++                remote.wait()
 +
 +    server = subprocess.Popen(
 +        [*command, "server"],
@@ -181,6 +281,10 @@ new file mode 100644
 +        wait("fixture server did not create its socket", socket.is_socket)
 +        api("workspace", "create", "--label", "Fixture", "--cwd", str(root), "--focus")
 +        api("pane", "run", "w1:p1", "printf TN-TAB-ONE")
++        if remote_only:
++            check_remote_switch()
++            print("PASS remote switch retires Local Termnav readiness without changing native keys")
++            return
 +        first = attach("a")
 +        second = attach("b")
 +        stock = attach("stock", enable=False)
@@ -266,13 +370,33 @@ new file mode 100644
 +            "client A must see the other tab before cycling",
 +            lambda: b"Other-tab" in clients[first][1],
 +        )
++        set_mode("a", "wait")
 +        os.write(first, NEXT)
++        wait("the native-fallback helper started", lambda: len(calls("a")) == 8)
++        # With its server stopped, this client cannot have applied a fresh
++        # projection. Its ACK would let WezTerm admit another gesture too soon.
++        os.kill(server.pid, signal.SIGSTOP)
++        try:
++            set_mode("a", "3")
++            deadline = time.monotonic() + 0.2
++            while time.monotonic() < deadline and len(replies(first)) == 7:
++                drain(0.01)
++            assert len(replies(first)) == 7, "native fallback ACK preceded the server's action"
++        finally:
++            os.kill(server.pid, signal.SIGCONT)
 +        reply(first, 7, "select:next:done:")
++        # Reproduce WezTerm's single-flight contract: send the next gesture
++        # immediately on receiving ACK, without waiting for UI output.
++        os.write(first, NEXT)
++        reply(first, 8, "select:next:done:")
++        assert calls("a")[-2:] == [
++            ["tab-select", "next", str(socket), "w1:p1"],
++            ["tab-select", "next", str(socket), "w1:p2"],
++        ]
 +        wait(
 +            "editor decline yields native Herdr tab change",
 +            lambda: b"TN-TAB-TWO" in clients[first][1],
 +        )
-+        assert calls("a")[-1] == ["tab-select", "next", str(socket), "w1:p1"]
 +        assert b"TN-TAB-TWO" not in clients[second][1]
 +        assert len(handoffs(first)) == 3
 +
@@ -282,11 +406,41 @@ new file mode 100644
 +            lambda: b"TN-TAB-TWO" in clients[stock][1],
 +        )
 +        assert not handoffs(stock) and not calls("stock")
++
++        def ordered_tabs() -> list[str]:
++            result = json.loads(api("tab", "list", "--workspace", "w1").stdout)["result"]
++            return [tab["tab_id"] for tab in result["tabs"]]
++
++        os.write(first, MOVE_LEFT)
++        reply(first, 9, "move:left:done:")
++        assert ordered_tabs() == ["w1:t2", "w1:t1"], "native move did not wrap left"
++        os.write(first, MOVE_RIGHT)
++        reply(first, 10, "move:right:done:")
++        assert ordered_tabs() == ["w1:t1", "w1:t2"], "native move did not wrap right"
++
 +        os.write(first, DETACH)
 +        wait(
 +            "detaching clears the readiness user variable",
 +            lambda: readiness(first) == [ready_first[0], ""],
 +        )
++        late = attach("late")
++        wait("late client sees both tabs", lambda: b"Other-tab" in clients[late][1])
++        (late_ready,) = readiness(late)
++        set_mode("late", "wait")
++        os.write(late, NEXT)
++        wait("late fallback helper started", lambda: len(calls("late")) == 1)
++        os.kill(server.pid, signal.SIGSTOP)
++        try:
++            set_mode("late", "3")
++            wait(
++                "uncertain native result clears readiness",
++                lambda: readiness(late) == [late_ready, ""],
++            )
++            assert not replies(late), (
++                "an unconfirmed native action must not acknowledge another key"
++            )
++        finally:
++            os.kill(server.pid, signal.SIGCONT)
 +        print("PASS exact two-client Termnav tab handoff")
 +    finally:
 +        remaining_clients = set()
@@ -319,30 +473,39 @@ new file mode 100644
 +
 +
 +if __name__ == "__main__":
-+    with tempfile.TemporaryDirectory(prefix="ht-", dir="/tmp") as temporary:
-+        verify(Path(sys.argv[1]).resolve(), Path(temporary))
++    for remote_only in (True,) if "--remote-only" in sys.argv else (False, True):
++        with tempfile.TemporaryDirectory(prefix="ht-", dir="/tmp") as temporary:
++            verify(Path(sys.argv[1]).resolve(), Path(temporary), remote_only=remote_only)
 diff --git a/src/client/mod.rs b/src/client/mod.rs
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -493,6 +493,17 @@
+@@ -493,6 +493,13 @@
          shell: config.shell_config.map(shell::ClientShellState::new),
      };
      let mut federated = endpoint_catalog.has_enabled_ssh();
-+    let _termnav_tab_ready = if !is_remote_client && !local_unavailable {
-+        state
-+            .shell
-+            .as_mut()
-+            .map(shell::ClientShellState::enable_termnav_tabs)
-+            .transpose()
-+            .map_err(ClientError::ConnectionFailed)?
-+            .flatten()
-+    } else {
-+        None
-+    };
++    if let Some(shell) = state.shell.as_mut().filter(|_| {
++        !is_remote_client && !local_unavailable && endpoint_catalog.selected_profile.is_none()
++    }) {
++        shell
++            .enable_termnav_tabs()
++            .map_err(ClientError::ConnectionFailed)?;
++    }
      if let Some(shell) = state.shell.as_mut() {
          shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
          shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
-@@ -2309,6 +2320,11 @@
+@@ -1407,6 +1414,11 @@
+             } => {
+                 if !endpoint_catalog.select_endpoint(&endpoint_id) {
+                     continue;
++                }
++                if let Some(shell) = state.shell.as_mut().filter(|_| !endpoint_id.is_local()) {
++                    // Never leave WezTerm arming a local-only bridge while
++                    // this frontend starts switching to a saved machine.
++                    shell.disable_termnav_tabs();
+                 }
+                 if let Err(error) = endpoint_catalog.store_selection() {
+                     warn!(%error, "failed to persist desired endpoint selection");
+@@ -2309,6 +2321,11 @@
                      let (effects, outcome, frame) = {
                          let shell = state.shell.as_mut().expect("checked shell mode");
                          let mut outcome = shell.tick_selection_autoscroll(now);
@@ -378,6 +541,14 @@ diff --git a/src/client/shell/actions.rs b/src/client/shell/actions.rs
                      return;
                  }
                  if let Some(method) = self.endpoint_method_for_action(action) {
+@@ -513,6 +516,7 @@
+         {
+             return (false, Vec::new());
+         }
++        self.record_termnav_native_result(request_id, result.as_ref());
+         if let PendingEndpointKind::PaneLinkResolve { target } = pending.kind {
+             return self.complete_link_hover(target, result);
+         }
 diff --git a/src/client/shell/input.rs b/src/client/shell/input.rs
 --- a/src/client/shell/input.rs
 +++ b/src/client/shell/input.rs
@@ -437,7 +608,7 @@ diff --git a/src/client/shell/termnav.rs b/src/client/shell/termnav.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/client/shell/termnav.rs
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,487 @@
 +//! Experimental local attach-side Termnav tab routing. Shared pane output
 +//! cannot identify its invoking frontend and never enters this path.
 +
@@ -449,12 +620,14 @@ new file mode 100644
 +use base64::Engine as _;
 +
 +use super::*;
++use crate::api::schema::ResponseResult;
 +use crate::input::KeybindAction;
 +
 +const HELPER_ENV: &str = "TERMNAV_HERDR_TAB_HELPER";
 +const READY_VAR: &str = "TERMNAV_HERDR_TAB_READY";
 +const REPLY_VAR: &str = "TERMNAV_HERDR_TAB";
 +const HELPER_TIMEOUT: Duration = Duration::from_millis(750);
++const NATIVE_TIMEOUT: Duration = Duration::from_millis(750);
 +pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(10);
 +
 +#[derive(Debug, Clone, Copy)]
@@ -534,7 +707,7 @@ new file mode 100644
 +}
 +
 +/// Clears this frontend's advertised identity on normal shutdown and disconnect.
-+pub(crate) struct TermnavTabReady;
++struct TermnavTabReady;
 +
 +impl Drop for TermnavTabReady {
 +    fn drop(&mut self) {
@@ -552,8 +725,41 @@ new file mode 100644
 +    helper: PathBuf,
 +    socket: PathBuf,
 +    pending: Option<TabJob>,
++    native: Option<NativeTab>,
 +    client: String,
 +    sequence: u64,
++    _ready: TermnavTabReady,
++}
++
++/// Keep the next gesture out until the native result is reflected in our view.
++struct NativeTab {
++    request_id: String,
++    origin: Projection,
++    gesture: TabGesture,
++    deadline: Instant,
++    result: Option<NativeProjection>,
++}
++
++enum NativeProjection {
++    Focus(String),
++    Order(Vec<String>),
++    Uncertain,
++}
++
++impl NativeProjection {
++    /// Match the server's actual result, including the order of a wrapped move.
++    fn matches(&self, current: &Projection, snapshot: &ClientShellSnapshot) -> bool {
++        match self {
++            Self::Focus(tab) => tab == &current.tab,
++            Self::Order(tabs) => snapshot
++                .tabs
++                .iter()
++                .filter(|tab| tab.workspace_id == current.workspace)
++                .map(|tab| &tab.tab_id)
++                .eq(tabs),
++            Self::Uncertain => false,
++        }
++    }
 +}
 +
 +struct TabJob {
@@ -582,7 +788,7 @@ new file mode 100644
 +
 +impl TabBridge {
 +    pub(super) fn pending(&self) -> bool {
-+        self.pending.is_some()
++        self.pending.is_some() || self.native.is_some()
 +    }
 +
 +    fn begin(&mut self, gesture: TabGesture, origin: Projection) -> bool {
@@ -656,11 +862,11 @@ new file mode 100644
 +
 +impl ClientShellState {
 +    /// Configure only the local Unix frontend and a paired exact API socket.
-+    pub(crate) fn enable_termnav_tabs(&mut self) -> io::Result<Option<TermnavTabReady>> {
++    pub(crate) fn enable_termnav_tabs(&mut self) -> io::Result<()> {
 +        use std::io::IsTerminal as _;
 +
 +        let Some(helper) = std::env::var_os(HELPER_ENV).map(PathBuf::from) else {
-+            return Ok(None);
++            return Ok(());
 +        };
 +        let socket = crate::api::socket_path();
 +        if !cfg!(unix)
@@ -670,7 +876,7 @@ new file mode 100644
 +            || crate::server::socket_paths::derive_client_socket_from_api_socket(&socket)
 +                != crate::server::socket_paths::client_socket_path()
 +        {
-+            return Ok(None);
++            return Ok(());
 +        }
 +        let client = format!(
 +            "{:x}-{:x}",
@@ -685,10 +891,17 @@ new file mode 100644
 +            helper,
 +            socket,
 +            pending: None,
++            native: None,
 +            client,
 +            sequence: 0,
++            _ready: TermnavTabReady,
 +        });
-+        Ok(Some(TermnavTabReady))
++        Ok(())
++    }
++
++    /// Stop advertising this bridge immediately and require a fresh attachment.
++    pub(crate) fn disable_termnav_tabs(&mut self) {
++        self.termnav_tabs = None;
 +    }
 +
 +    /// Consume only opted-in native keys on this frontend's Local endpoint.
@@ -723,6 +936,40 @@ new file mode 100644
 +        }
 +    }
 +
++    /// Results from other endpoint actions cannot release this gesture's fence.
++    pub(super) fn record_termnav_native_result(
++        &mut self,
++        request_id: &str,
++        result: Result<&ResponseResult, &ClientShellEndpointError>,
++    ) {
++        let Some(native) = self
++            .termnav_tabs
++            .as_mut()
++            .and_then(|bridge| bridge.native.as_mut())
++            .filter(|native| native.request_id == request_id)
++        else {
++            return;
++        };
++        native.result = Some(match (native.gesture, result) {
++            (
++                TabGesture::SelectPrevious | TabGesture::SelectNext,
++                Ok(ResponseResult::TabInfo { tab }),
++            ) if tab.workspace_id == native.origin.workspace => {
++                NativeProjection::Focus(tab.tab_id.clone())
++            }
++            (
++                TabGesture::MoveLeft | TabGesture::MoveRight,
++                Ok(ResponseResult::TabList { tabs }),
++            ) if tabs
++                .iter()
++                .all(|tab| tab.workspace_id == native.origin.workspace) =>
++            {
++                NativeProjection::Order(tabs.iter().map(|tab| tab.tab_id.clone()).collect())
++            }
++            _ => NativeProjection::Uncertain,
++        });
++    }
++
 +    /// Apply only to the coherent same-generation projection that began the job.
 +    pub(crate) fn poll_termnav_tab(
 +        &mut self,
@@ -733,10 +980,40 @@ new file mode 100644
 +        if !self.termnav_tabs.as_ref().is_some_and(TabBridge::pending) {
 +            return;
 +        }
-+        let current = available.then(|| self.termnav_projection()).flatten();
++        let mut current = available.then(|| self.termnav_projection()).flatten();
 +        let Some(bridge) = self.termnav_tabs.as_mut() else {
 +            return;
 +        };
++        if let Some(native) = bridge.native.as_ref() {
++            if !available
++                || now >= native.deadline
++                || matches!(native.result, Some(NativeProjection::Uncertain))
++            {
++                // A late apply is possible, so do not release a new bridge
++                // gesture against an unconfirmed projection.
++                self.disable_termnav_tabs();
++                return;
++            }
++            if let Some((current, snapshot)) = current.as_ref().zip(self.snapshot.as_ref()) {
++                if current.boot != native.origin.boot
++                    || current.generation != native.origin.generation
++                {
++                    self.disable_termnav_tabs();
++                    return;
++                }
++                if current.workspace == native.origin.workspace
++                    && native
++                        .result
++                        .as_ref()
++                        .is_some_and(|result| result.matches(current, snapshot))
++                {
++                    let gesture = native.gesture;
++                    bridge.native = None;
++                    bridge.acknowledge(output, gesture, false);
++                }
++            }
++            return;
++        }
 +        let Some((gesture, declined)) = bridge.poll(now, current.as_ref()) else {
 +            return;
 +        };
@@ -753,9 +1030,30 @@ new file mode 100644
 +            .iter()
 +            .any(|tab| tab.workspace_id == projection.workspace && tab.tab_id != projection.tab);
 +        if has_alternate {
-+            bridge.acknowledge(output, gesture, false);
-+            if let Some(method) = self.endpoint_method_for_action(gesture.action()) {
-+                self.push_endpoint_method(method, output);
++            let queued = self
++                .endpoint_method_for_action(gesture.action())
++                .is_some_and(|method| {
++                    self.push_endpoint_method_with_kind(
++                        method,
++                        PendingEndpointKind::Generic,
++                        output,
++                    )
++                });
++            if let Some(ClientShellAction::Endpoint { request, .. }) =
++                output.actions.last().filter(|_| queued)
++            {
++                let bridge = self.termnav_tabs.as_mut().expect("bridge remained enabled");
++                bridge.native = Some(NativeTab {
++                    request_id: request.id.clone(),
++                    origin: current.take().expect("checked native origin"),
++                    gesture,
++                    deadline: now + NATIVE_TIMEOUT,
++                    result: None,
++                });
++                return;
++            }
++            if let Some(bridge) = self.termnav_tabs.as_mut() {
++                bridge.acknowledge(output, gesture, false);
 +            }
 +        } else {
 +            bridge.acknowledge(output, gesture, true);

@@ -458,16 +458,21 @@ function M.new(options)
 
   -- This callback handles only the application layer. A decline leaves the
   -- native Herdr client that sent the gesture in charge of its own fallback.
-  function ctx.herdr_tab(pid, pane, socket, action, direction, issued, expires)
-    local mode = vim.fn.mode()
-    if
-      not in_herdr()
-      or vim.fn.getpid() ~= pid
-      or vim.env.HERDR_PANE_ID ~= pane
-      or vim.env.HERDR_SOCKET_PATH ~= socket
-      or vim.bo.filetype == "fzf"
-      or (mode ~= "n" and mode ~= "i")
-    then
+  function ctx.herdr_tab(pid, pane, socket, action, direction, issued, expires, channel, commit)
+    local function eligible()
+      local mode = vim.fn.mode()
+      local seconds, micros = (vim.uv or vim.loop).gettimeofday()
+      local now = seconds * 1000000 + micros
+      return in_herdr()
+        and vim.fn.getpid() == pid
+        and vim.env.HERDR_PANE_ID == pane
+        and vim.env.HERDR_SOCKET_PATH == socket
+        and vim.bo.filetype ~= "fzf"
+        and (mode == "n" or mode == "i")
+        and now >= issued
+        and now < expires
+    end
+    if not eligible() or type(channel) ~= "number" or type(commit) ~= "string" then
       return 1
     end
     local navigate
@@ -479,16 +484,23 @@ function M.new(options)
     if type(navigate) ~= "function" then
       return 1
     end
-    local count = ctx.application_count()
-    -- A timed-out remote-expr can remain queued inside a busy Neovim after
-    -- its sender exits. Refuse expired work on the actual receiving editor.
-    local seconds, micros = (vim.uv or vim.loop).gettimeofday()
-    local now = seconds * 1000000 + micros
-    if now < issued or now >= expires then
-      return 1
-    end
-    if count <= 1 then
+    if ctx.application_count() <= 1 then
       return 3
+    end
+    local window, buffer = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+    -- The original request may outlive its sender. Confirm on the very same
+    -- RPC channel, then recheck editor state because Neovim can process other
+    -- events while waiting for this reply.
+    local ok, confirmed = pcall(vim.rpcrequest, channel, commit)
+    if
+      not ok
+      or confirmed ~= true
+      or not eligible()
+      or window ~= vim.api.nvim_get_current_win()
+      or buffer ~= vim.api.nvim_get_current_buf()
+      or ctx.application_count() <= 1
+    then
+      return 1
     end
     return navigate(direction) == false and 1 or 0
   end
