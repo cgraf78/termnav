@@ -20,7 +20,9 @@ pub fn resolve(relative: &Path) -> io::Result<PathBuf> {
     let root = match env::var_os("TERMNAV_ASSET_ROOT") {
         Some(root) => PathBuf::from(root),
         None => {
-            let executable = env::current_exe()?;
+            // macOS can report the user's launch symlink, not the provider
+            // binary. Follow it before walking up the installation layout.
+            let executable = env::current_exe()?.canonicalize()?;
             // Release layouts keep the binary at ROOT/bin/termnav. Deriving
             // from the running executable makes this contract independent of
             // Shdeps, XDG defaults, and the directory used to launch Termnav.

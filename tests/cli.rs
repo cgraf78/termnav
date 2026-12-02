@@ -1,3 +1,5 @@
+mod common;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -75,6 +77,41 @@ fn asset_path_resolves_only_existing_assets_below_the_provider_root() {
     }
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn asset_path_follows_the_installed_executable_shim() {
+    let root = common::temporary_root("asset-shim");
+    let install = root.join("provider");
+    let executable = install.join("bin/termnav");
+    let shim = root.join("user/bin/termnav");
+    let relative = "examples/herdr.toml";
+    let asset = install.join(relative);
+    for path in [&executable, &shim, &asset] {
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create fixture directory");
+    }
+    std::fs::copy(env!("CARGO_BIN_EXE_termnav"), &executable).expect("install fixture binary");
+    std::fs::write(&asset, "# Fixture config\n").expect("install fixture asset");
+    std::os::unix::fs::symlink("../../provider/bin/termnav", &shim).expect("link executable shim");
+
+    for launcher in [&executable, &shim] {
+        let output = Command::new(launcher)
+            .args(["asset-path", relative])
+            .env_remove("TERMNAV_ASSET_ROOT")
+            .output()
+            .expect("run installed Termnav");
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            launcher.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            asset.canonicalize().unwrap().display().to_string()
+        );
+    }
+    std::fs::remove_dir_all(root).expect("remove fixture install");
 }
 
 #[test]
