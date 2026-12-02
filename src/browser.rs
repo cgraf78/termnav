@@ -239,15 +239,20 @@ fn identify_client(client: &Client) -> Terminal {
 /// no attached tmux client or terminal device can be found, or when writing
 /// to it fails.
 pub fn request(url: &Url, terminal: Option<&Path>) -> Result<(), Undelivered> {
+    let term_program = std::env::var("TERM_PROGRAM").ok();
+    if term_program.as_deref() == Some("herdr") {
+        // A Herdr pane has no app-to-client browser action. Neither an
+        // inherited outer tmux nor an explicit pane TTY is a safe route.
+        return Err(Undelivered::Declined(
+            "Herdr cannot relay an app's browser request; Ctrl-click the HTTP(S) link in Herdr instead"
+                .to_owned(),
+        ));
+    }
     match std::env::var("TMUX") {
         Ok(tmux) if !tmux.is_empty() => request_tmux(url, &tmux),
         _ => {
             let variable = |name| std::env::var(name).ok();
-            let (term_program, wezterm_pane, sty) = (
-                variable("TERM_PROGRAM"),
-                variable("WEZTERM_PANE"),
-                variable("STY"),
-            );
+            let (wezterm_pane, sty) = (variable("WEZTERM_PANE"), variable("STY"));
             let term = variable("TERM").unwrap_or_default();
             let environment = Environment {
                 term_program: term_program.as_deref(),
