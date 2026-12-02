@@ -293,6 +293,14 @@ Generic links preserve genuine
 `a/` and `b/` directories; Git diff prefix interpretation belongs to the producer
 that knows it is emitting a diff, not to the generic editor opener.
 
+For an opener invoked inside a Herdr pane, `cli`, `link`, and `file` reuse
+the foreground Neovim in that pane or the sole foreground Neovim in the
+same tab. The opener verifies the caller's pane and the editor's socket peer
+through the local Herdr API. It does not fall back to another tab or the
+host-wide editor registry. The shell launcher can start a new editor when
+reuse is unavailable. This does not turn a host-only link from an outer
+terminal into a pane-scoped request.
+
 On supported stable WezTerm, file clicks schedule an asynchronous acknowledged
 opener. The GUI stays responsive while the native helper applies its RPC/SSH
 deadlines. A failed request displays an actionable notification without echoing
@@ -634,14 +642,32 @@ exact editor consultation. It never asks the Herdr server to change tabs.
 Status 3 is a confirmed decline. Status 1 is ambiguous or unavailable and
 the client must not try another target.
 
-With Herdr and Neovim installed, verify splits, pane handoff, popup behavior
-and editor consultation with two real clients in isolated state. Pass the
+With Herdr and Neovim installed, verify splits, pane handoff, popup behavior,
+and editor consultation and file routing with real clients and editors in
+isolated state. The Ubuntu PTY job reads the managed Herdr release and
+checksum from Dotfiles' `.config/shdeps/hooks.d/herdr-build.lock`. Its
+`--smoke` path checks pane navigation and editor routing with two live
+clients and multiple editors. Pass the
 actual Neovim executable if `nvim` is a shell wrapper:
 
 ```sh
 cargo build --locked
 python3 test/support/herdr-pty.py "$(command -v herdr)" "$(command -v nvim)" target/debug/termnav
 ```
+
+Herdr does not pass arbitrary OSC requests from its panes to the outer
+terminal, so an app's `termnav open-url` request cannot open the desktop
+browser through Herdr. Herdr's own Ctrl-click on an HTTP(S) hyperlink is
+a separate client action. Don't use the most recently active attachment or
+open a new SSH connection to guess where an app request should go.
+
+For screenshots, the native Herdr client can read a local clipboard image
+and transmit it to the attached remote Herdr pane. For example, with a
+matching Herdr available on both machines, use
+`herdr --session ds --remote nas` and the client's image-paste key
+(Ctrl+V by default). The server stages the image and types its remote path
+into the pane. This is separate from a remote TUI started inside a
+`ds` SSH/ET terminal, which has no local Herdr clipboard endpoint.
 
 ## Neovim integration options
 

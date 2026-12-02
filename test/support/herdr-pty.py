@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
+def verify(herdr: Path, nvim: Path, termnav: Path, root: Path, *, smoke: bool) -> None:
     """Check native keys and scoped navigation with two clients."""
     repo = Path(__file__).resolve().parents[2]
     fixture_bin = root / "bin"
@@ -27,6 +27,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     # The missing-lazygit case must not depend on which packages are installed
     # on the test host. Only the tools the fixture uses belong on the server PATH.
     (fixture_bin / "termnav").symlink_to(termnav)
+    (fixture_bin / "nvim").symlink_to(nvim)
     for tool in ("bash", "hostname", "ps", "sleep", "stty"):
         executable = shutil.which(tool)
         assert executable is not None, f"fixture requires {tool}"
@@ -67,6 +68,7 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
     )
     trace = root / "editor.trace"
     tab_trace = root / "tabs.trace"
+    file_trace = root / "files.trace"
     blocked = root / "blocked"
     resumed = root / "resumed"
     cancel_arm = root / "cancel-arm"
@@ -81,6 +83,11 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         f"local trace = {json.dumps(str(trace))}\n"
         'vim.api.nvim_create_autocmd({"WinEnter", "VimEnter"}, {callback=function() '
         'vim.fn.writefile({tostring(vim.fn.winnr())}, trace, "a") end})\n'
+        f"local file_trace = {json.dumps(str(file_trace))}\n"
+        "vim.api.nvim_create_autocmd('BufEnter', {callback=function() "
+        "local path = vim.api.nvim_buf_get_name(0); "
+        "if path ~= '' then vim.fn.writefile({vim.env.HERDR_PANE_ID .. '\\t' .. path}, "
+        "file_trace, 'a') end end})\n"
         f"local tab_trace = {json.dumps(str(tab_trace))}\n"
         "vim.api.nvim_create_autocmd('TabEnter', {callback=function() "
         'vim.fn.writefile({tostring(vim.fn.tabpagenr())}, tab_trace, "a") end})\n'
@@ -111,6 +118,13 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         encoding="utf-8",
     )
     launch.chmod(0o700)
+    launcher = root / "nvim-wrapper"
+    launcher_path = repo / "lib/termnav/nvim-open/launcher.sh"
+    launcher.write_text(
+        f'#!/bin/bash\n. {shlex.quote(str(launcher_path))}\ntermnav_nvim_try_reuse "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o700)
     popup_cwd = root / "source with 'quotes' and $HOME"
     popup_cwd.mkdir(mode=0o700)
     shell_popup = root / "scratch-popup"
@@ -288,6 +302,83 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
                 list((root / "state").rglob("*")),
             )
 
+    def verify_file_opens(right: str, third: str) -> None:
+        """Prove exact pane/tab routing while other Neovims are available."""
+        # A newer registration on another tab would win a global fallback.
+        api("pane", "run", "w1:p2", str(launch), raw=True)
+
+        def editor_running(pane):
+            processes = api("pane", "process-info", "--pane", pane)["process_info"].get(
+                "foreground_processes", []
+            )
+            return any(process["name"] == "nvim" for process in processes)
+
+        wait("second real Neovim is in a different tab", lambda: editor_running("w1:p2"))
+
+        def check_open(pane, name, expected_editor=None, *, mode="file", pane_override=None):
+            target = root / name
+            target.touch()
+            marker = root / "route-status"
+            marker.unlink(missing_ok=True)
+            if mode == "launcher":
+                argv = shlex.join([str(launcher), str(target)])
+            else:
+                argv = shlex.join([str(termnav), "nvim", "open", mode, str(target)])
+            if pane_override is not None:
+                argv = f"HERDR_PANE_ID={shlex.quote(pane_override)} {argv}"
+            api("pane", "run", pane, f'{argv}; printf "%s\\n" "$?" > {marker}', raw=True)
+            wait(
+                f"opener ran for {name}",
+                lambda: bool(marker.read_text(encoding="utf-8")),
+            )
+            actual = marker.read_text(encoding="utf-8")
+            expected_status = "0\n" if expected_editor else "1\n"
+            assert actual == expected_status, (name, expected_status, actual)
+            if expected_editor:
+                wait(
+                    "file reaches the editor on the caller's own Herdr tab",
+                    lambda: (
+                        f"{expected_editor}\t{target}" in file_trace.read_text(encoding="utf-8")
+                    ),
+                )
+            if file_trace.is_file():
+                matching = [
+                    row
+                    for row in file_trace.read_text(encoding="utf-8").splitlines()
+                    if row.endswith(f"\t{target}")
+                ]
+                assert matching == ([f"{expected_editor}\t{target}"] if expected_editor else [])
+
+        check_open(right, "right split:diagnostic", "w1:p1")
+        check_open(right, "right split:cli", "w1:p1", mode="launcher")
+        check_open(third, "tab without an editor")
+        check_open(third, "wrong caller claim", pane_override=right)
+        sibling = api("pane", "split", right, "--direction", "down", "--no-focus")["pane"]
+        api("pane", "run", sibling["pane_id"], str(launch), raw=True)
+        wait("second editor on the caller's tab", lambda: editor_running(sibling["pane_id"]))
+        check_open(right, "ambiguous same-tab editors")
+
+        target, result = root / "current editor", root / "direct-status"
+        target.touch()
+        argv = (str(termnav), "nvim", "open", "file", str(target))
+        args = ", ".join(map(json.dumps, argv))
+        command = (
+            f"lua vim.fn.jobstart({{{args}}}, {{on_exit = function(_, code) "
+            f"vim.fn.writefile({{tostring(code)}}, {json.dumps(str(result))}) end}})"
+        )
+        api("pane", "send-keys", "w1:p1", "escape", ":", raw=True)
+        api("pane", "send-text", "w1:p1", command, raw=True)
+        api("pane", "send-keys", "w1:p1", "enter", raw=True)
+        wait(
+            "current editor opener acknowledged",
+            lambda: bool(result.read_text(encoding="utf-8")),
+        )
+        assert result.read_text(encoding="utf-8") == "0\n"
+        wait(
+            "current editor wins when its tab contains more than one editor",
+            lambda: f"w1:p1\t{target}" in file_trace.read_text(encoding="utf-8"),
+        )
+
     def start_server(session: str) -> None:
         """Own the server process so failure cannot leave a detached daemon."""
         servers[session] = subprocess.Popen(
@@ -392,6 +483,12 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
             "another client's input remains on its own tab",
             lambda: b"TN-SECOND-CLIENT-STAYED" in api("pane", "read", "w1:p2", raw=True),
         )
+        if smoke:
+            created = api(
+                "tab", "create", "--label", "Third-tab", "--no-focus", "--workspace", "w1"
+            )
+            verify_file_opens(right, created["root_pane"]["pane_id"])
+            return
         api("pane", "run", right, f"cd -- {shlex.quote(str(popup_cwd))}", raw=True)
         wait(
             "scratch source pane has a different CWD from the other client",
@@ -605,16 +702,16 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
             wait_for_pane_input(first, pane, marker)
 
         clients[first][1].clear()
-        os.write(first, b"\x02\x1b[111:79;2u")
+        os.write(first, b"\x02\x1b[111;3u")
         wait(
-            "prefix Shift+O offers the existing checkout",
+            "prefix Alt+O offers the existing checkout",
             lambda: b"fixture-branch" in rendered_text(first),
         )
         os.write(first, b"\x1b")
         wait_for_pane_input(first, project_pane, "TN-WORKTREE-CANCEL")
         assert git(checkout, "worktree", "list", "--porcelain") == worktrees
         clients[first][1].clear()
-        os.write(first, b"\x02\x1b[111:79;2u")
+        os.write(first, b"\x02\x1b[111;3u")
         wait("existing checkout chooser reopens", lambda: b"fixture-branch" in rendered_text(first))
         os.write(first, b"/fixture-branch\r")
 
@@ -636,6 +733,8 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
         expect_detached(second)
         assert tab_labels() == ["Renamed", "Other-tab", "Third-tab"]
         print("PASS prefix d detaches a client and preserves all live tabs", flush=True)
+
+        verify_file_opens(right, third)
     finally:
         for descriptor in list(clients):
             detach(descriptor)
@@ -658,5 +757,9 @@ def verify(herdr: Path, nvim: Path, termnav: Path, root: Path) -> None:
 
 
 if __name__ == "__main__":
+    args = sys.argv[1:]
+    smoke = args[:1] == ["--smoke"]
+    if smoke:
+        args = args[1:]
     with tempfile.TemporaryDirectory(prefix="tn-herdr-", dir="/tmp") as temporary:
-        verify(*(Path(arg).resolve() for arg in sys.argv[1:]), Path(temporary))
+        verify(*(Path(arg).resolve() for arg in args), Path(temporary), smoke=smoke)

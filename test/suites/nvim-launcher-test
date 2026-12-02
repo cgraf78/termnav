@@ -161,7 +161,8 @@ _assert_eq "nvim launcher: multiple targets bypass pane reuse" \
   "status:fallback" "$result"
 
 result=$(
-  TMUX='' NVIM_LAUNCHER_ALLOW_NONTTY=1 \
+  TMUX='' TERM_PROGRAM=vscode HERDR_ENV=1 HERDR_PANE_ID=w1:p1 \
+    NVIM_LAUNCHER_ALLOW_NONTTY=1 NVIM_LAUNCHER_ALLOW_NONSHELL_PARENT=1 \
     TERMNAV_TEST_OPEN_LOG="$open_log" \
     PATH="$case_bin:$PATH" \
     bash --noprofile --norc -c '
@@ -169,7 +170,7 @@ result=$(
       if termnav_nvim_try_reuse src/app.lua; then echo reused; else echo fallback; fi
     ' _ "$launcher_lib"
 )
-_assert_eq "nvim launcher: outside tmux bypasses pane reuse" "fallback" "$result"
+_assert_eq "nvim launcher: leaked Herdr identity bypasses pane reuse" "fallback" "$result"
 
 result=$(
   NVIM_LAUNCHER_FORCE_NEW=1 \

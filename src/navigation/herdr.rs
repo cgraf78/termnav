@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ use crate::process;
 
 const REQUEST_ID: &str = "termnav-navigation";
 const TIMEOUT: Duration = Duration::from_millis(750);
+const FILE_ROUTE_BUDGET: Duration = Duration::from_secs(2);
 const RESPONSE_LIMIT: u64 = 1 << 20;
 
 /// Distinguish a server-side key binding from an editor's edge handoff.
@@ -39,6 +40,7 @@ struct Peer {
 struct Endpoint {
     path: PathBuf,
     peer: Option<Peer>,
+    deadline: Option<Instant>,
 }
 
 impl Endpoint {
@@ -54,6 +56,7 @@ impl Endpoint {
     }
 
     fn request(&mut self, method: &str, params: Value, server_key: bool) -> Option<Reply> {
+        let timeout = self.timeout()?;
         let before = self.stamp()?;
         let mut stream = UnixStream::connect(&self.path).ok()?;
         let pid = peer_pid(&stream)?;
@@ -66,14 +69,14 @@ impl Endpoint {
             return None;
         }
         self.peer = Some(peer);
-        stream.set_read_timeout(Some(TIMEOUT)).ok()?;
-        stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+        stream.set_write_timeout(Some(timeout)).ok()?;
         serde_json::to_writer(
             &mut stream,
             &json!({"id": REQUEST_ID, "method": method, "params": params}),
         )
         .ok()?;
         stream.write_all(b"\n").ok()?;
+        stream.set_read_timeout(Some(self.timeout()?)).ok()?;
         let mut line = String::new();
         BufReader::new(stream)
             .take(RESPONSE_LIMIT)
@@ -82,8 +85,18 @@ impl Endpoint {
         if !line.ends_with('\n') {
             return None;
         }
+        self.timeout()?;
         let response: Response = serde_json::from_str(&line).ok()?;
         (response.id == REQUEST_ID).then_some(response.result)
+    }
+
+    fn timeout(&self) -> Option<Duration> {
+        match self.deadline {
+            Some(deadline) => deadline
+                .checked_duration_since(Instant::now())
+                .map(|remaining| remaining.min(TIMEOUT)),
+            None => Some(TIMEOUT),
+        }
     }
 }
 
@@ -98,13 +111,27 @@ struct Response {
 enum Reply {
     PaneProcessInfo { process_info: ProcessInfo },
     PaneFocusDirection { focus: Focus },
+    PaneLayout { layout: TabLayout },
     Ok,
 }
 
 #[derive(Deserialize)]
 struct ProcessInfo {
     pane_id: String,
+    shell_pid: Option<u32>,
+    #[serde(default)]
     foreground_processes: Vec<Foreground>,
+}
+
+#[derive(Deserialize)]
+struct TabLayout {
+    tab_id: String,
+    panes: Vec<LayoutPane>,
+}
+
+#[derive(Deserialize)]
+struct LayoutPane {
+    pane_id: String,
 }
 
 #[derive(Deserialize)]
@@ -142,19 +169,104 @@ fn source(origin: Origin) -> Option<(String, Endpoint)> {
     if !valid_pane(&pane) || !path.is_absolute() {
         return None;
     }
-    Some((pane, Endpoint { path, peer: None }))
+    Some((
+        pane,
+        Endpoint {
+            path,
+            peer: None,
+            deadline: None,
+        },
+    ))
 }
 
 fn foreground(api: &mut Endpoint, pane: &str, server_key: bool) -> Option<Vec<Foreground>> {
-    let Reply::PaneProcessInfo { process_info } =
-        api.request("pane.process_info", json!({"pane_id": pane}), server_key)?
+    let info = pane_process_info(api, pane, server_key)?;
+    (!info.foreground_processes.is_empty()).then_some(info.foreground_processes)
+}
+
+fn pane_process_info(
+    api: &mut Endpoint,
+    pane: &str,
+    ancestor_required: bool,
+) -> Option<ProcessInfo> {
+    let Reply::PaneProcessInfo { process_info } = api.request(
+        "pane.process_info",
+        json!({"pane_id": pane}),
+        ancestor_required,
+    )?
     else {
         return None;
     };
-    if process_info.pane_id != pane || process_info.foreground_processes.is_empty() {
+    (process_info.pane_id == pane).then_some(process_info)
+}
+
+/// Recognize Herdr even if the route is stale, so no host-wide editor wins.
+/// A new terminal, including a tmux started inside Herdr, sets its own
+/// `TERM_PROGRAM` but can still inherit Herdr's pane variables.
+pub(crate) fn in_pane() -> bool {
+    env::var("TERM_PROGRAM").as_deref() == Ok("herdr")
+}
+
+/// Resolve a pane-originated file open to its own foreground editor, or to
+/// the sole foreground editor in the caller's tab. This never uses the
+/// server's global focused tab, which can belong to a different client.
+pub(crate) fn file_editor() -> Option<(u32, String, PathBuf)> {
+    let (pane, mut api) = source(Origin::Editor)?;
+    // Scanning a busy tab must not cost one full API timeout per pane.
+    api.deadline = Some(Instant::now() + FILE_ROUTE_BUDGET);
+    let current = pane_process_info(&mut api, &pane, true)?;
+    let shell = current.shell_pid.filter(|pid| *pid > 1)?;
+    if shell != std::process::id() && !ancestor(&[shell]) {
         return None;
     }
-    Some(process_info.foreground_processes)
+
+    if let Some(editor) = single_nvim(&current)? {
+        return Some((editor, pane, api.path));
+    }
+
+    let tab = tab_layout(&mut api, &pane)?;
+    let mut editor = None;
+    for neighbor in tab
+        .panes
+        .into_iter()
+        .filter(|neighbor| neighbor.pane_id != pane)
+    {
+        let candidate = neighbor.pane_id;
+        let info = pane_process_info(&mut api, &candidate, true)?;
+        if let Some(pid) = single_nvim(&info)?
+            && editor.replace((pid, candidate)).is_some()
+        {
+            return None;
+        }
+    }
+    let (pid, candidate) = editor?;
+    let rechecked = tab_layout(&mut api, &pane)?;
+    (tab.tab_id == rechecked.tab_id && rechecked.panes.iter().any(|p| p.pane_id == candidate))
+        .then_some((pid, candidate, api.path))
+}
+
+fn single_nvim(info: &ProcessInfo) -> Option<Option<u32>> {
+    let mut editors = info.foreground_processes.iter().filter(|process| {
+        process.pid > 1
+            && Path::new(&process.name)
+                .file_name()
+                .is_some_and(|name| name == "nvim")
+    });
+    let first = editors.next().map(|process| process.pid);
+    (editors.next().is_none()).then_some(first)
+}
+
+fn tab_layout(api: &mut Endpoint, pane: &str) -> Option<TabLayout> {
+    let Reply::PaneLayout { layout } =
+        api.request("pane.layout", json!({"pane_id": pane}), true)?
+    else {
+        return None;
+    };
+    layout
+        .panes
+        .iter()
+        .any(|entry| entry.pane_id == pane)
+        .then_some(layout)
 }
 
 fn consult(action: Action, direction: Direction) -> Option<Outcome> {

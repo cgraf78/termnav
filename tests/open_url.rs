@@ -419,6 +419,7 @@ fn commands_without_pane_context_query_their_own_session() {
         )
         .env("TMUX", "/tmp/termnav-open-url,1,7")
         .env_remove("TMUX_PANE")
+        .env("TERM_PROGRAM", "tmux")
         .env("TERMNAV_TEST_TTY", &fixture.tty)
         .env("TERMNAV_TEST_LOG", &fixture.log)
         .output()
@@ -685,6 +686,29 @@ fn terminals_not_known_to_be_wezterm_decline_without_writing() {
     // is still a decline rather than a failure.
     let output = run_in_session(None, "xterm-256color", &[]);
     assert_eq!(output.status.code(), Some(3), "{output:?}");
+}
+
+#[test]
+fn herdr_does_not_send_app_requests_to_a_leaked_outer_terminal() {
+    let fixture = Fixture::new(None);
+    let tty = fixture.tty.to_str().unwrap();
+    let test_path = format!("PATH={}:/usr/bin:/bin", fixture.root.join("bin").display());
+    for identity in [
+        vec!["TERM_PROGRAM=herdr", "WEZTERM_PANE=3"],
+        vec![
+            "TERM_PROGRAM=herdr",
+            "WEZTERM_PANE=3",
+            "TMUX=/nonexistent,1,0",
+            "TMUX_PANE=%1",
+            &test_path,
+        ],
+    ] {
+        let output = run_outside_tmux(&["open-url", "--tty", tty, URL], "wezterm", &identity);
+        assert_eq!(output.status.code(), Some(3), "{identity:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Ctrl-click"));
+    }
+    assert!(fixture.written().is_empty());
 }
 
 #[test]

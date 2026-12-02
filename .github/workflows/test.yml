@@ -66,6 +66,46 @@ jobs:
           TERMNAV_SKIP_SHELLCHECK: "1"
         run: test/termnav-test --tmux-floor-smoke
 
+  herdr-pty:
+    name: Herdr and Neovim PTY / Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: cgraf78/actions/.github/actions/rust-toolchain@e9c539904ca43843e65f36b8b8d729db21007cd5
+        with:
+          toolchain: stable
+      - name: Install Neovim and Python
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@e9c539904ca43843e65f36b8b8d729db21007cd5
+        with:
+          matrix-name: Ubuntu
+          profiles: neovim,python
+      - name: Exercise Herdr using the managed Dotfiles build
+        shell: bash
+        run: |
+          lock="$RUNNER_TEMP/herdr-build.lock"
+          herdr="$RUNNER_TEMP/herdr-linux-x86_64"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            -o "$lock" https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock
+          read -r version repo tag extra < "$lock"
+          case "$repo" in
+            cgraf78/herdr-builds | herdrdev/herdr) ;;
+            *) exit 1 ;;
+          esac
+          [[ -z "$extra" && "$version" =~ ^v[0-9A-Za-z.+-]+$ && "$tag" =~ ^v[0-9A-Za-z.+-]+$ ]]
+          checksum=$(awk '$1 == "linux-x86_64" && NF == 2 { print $2 }' "$lock")
+          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            -o "$herdr" "https://github.com/$repo/releases/download/$tag/herdr-linux-x86_64"
+          printf '%s  %s\n' "$checksum" "$herdr" | sha256sum --check
+          chmod u+x "$herdr"
+          test "$("$herdr" --version)" = "herdr ${version#v}"
+          cargo build --locked
+          python3 test/support/herdr-pty.py --smoke "$herdr" "$(command -v nvim)" target/debug/termnav
+
   actions-sync:
     name: cgraf78/actions sync
     runs-on: ubuntu-24.04
@@ -301,11 +341,12 @@ jobs:
   required:
     name: Required
     if: ${{ always() }}
-    needs: [rust, tmux-floor, vscode-adapter, eza-current, image-paste, relay-performance, relay-performance-macos]
+    needs: [rust, tmux-floor, herdr-pty, vscode-adapter, eza-current, image-paste, relay-performance, relay-performance-macos]
     runs-on: ubuntu-24.04
     env:
       RUST_RESULT: ${{ needs.rust.result }}
       TMUX_FLOOR_RESULT: ${{ needs.tmux-floor.result }}
+      HERDR_PTY_RESULT: ${{ needs.herdr-pty.result }}
       VSCODE_ADAPTER_RESULT: ${{ needs.vscode-adapter.result }}
       EZA_CURRENT_RESULT: ${{ needs.eza-current.result }}
       IMAGE_PASTE_RESULT: ${{ needs.image-paste.result }}
@@ -317,6 +358,7 @@ jobs:
         run: |-
           printf 'Rust CI: %s\n' "$RUST_RESULT"
           printf 'tmux compatibility floor: %s\n' "$TMUX_FLOOR_RESULT"
+          printf 'Herdr and Neovim PTY: %s\n' "$HERDR_PTY_RESULT"
           printf 'VS Code adapter: %s\n' "$VSCODE_ADAPTER_RESULT"
           printf 'Current eza: %s\n' "$EZA_CURRENT_RESULT"
           printf 'Image paste end to end: %s\n' "$IMAGE_PASTE_RESULT"
@@ -325,6 +367,7 @@ jobs:
 
           test "$RUST_RESULT" = success
           test "$TMUX_FLOOR_RESULT" = success
+          test "$HERDR_PTY_RESULT" = success
           test "$VSCODE_ADAPTER_RESULT" = success
           test "$EZA_CURRENT_RESULT" = success
           test "$IMAGE_PASTE_RESULT" = success

@@ -243,6 +243,9 @@ parse trailing :LINE[:COLUMN] coordinates; file and tmux-file preserve literal
 filenames from file URIs. The tmux variants display routing failure in tmux.
 Literal remote filenames use explicit :1:0 coordinates over the existing
 location API, so older remote helpers preserve numeric filename suffixes.
+From inside Herdr, the opener reuses the calling pane's foreground Neovim or
+the sole foreground Neovim in the same tab. It will not fall back to an
+editor in an unrelated tab or session.
 .TP
 .B open-url
 Accepts exactly one

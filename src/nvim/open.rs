@@ -1,4 +1,4 @@
-//! Neovim target routing across sockets, tmux panes, and remote sessions.
+//! Neovim target routing across sockets, multiplexer panes, and remote sessions.
 //!
 //! Registry parsing and transport selection live here so terminal links, tmux
 //! clicks, and shell launchers share one routing policy. Every fallback narrows
@@ -10,7 +10,9 @@ use std::env;
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io;
+use std::io::{BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -57,6 +59,7 @@ impl LinkKind {
 struct Link<'a> {
     text: &'a str,
     kind: LinkKind,
+    explicit_tmux: bool,
 }
 
 /// Parsed editor target and cursor coordinates.
@@ -78,11 +81,13 @@ pub fn open(mode: Mode, arguments: &[String]) -> io::Result<i32> {
                 return Ok(1);
             };
             let cwd = arguments.get(1).map(String::as_str).unwrap_or_default();
-            Ok(if current_window(&Target::cli(file), cwd, "cli") {
-                0
+            let target = Target::cli(file);
+            let opened = if crate::navigation::herdr::in_pane() {
+                open_herdr(&target, cwd, "cli")
             } else {
-                1
-            })
+                current_window(&target, cwd, "cli")
+            };
+            Ok(if opened { 0 } else { 1 })
         }
         Mode::Link | Mode::TmuxLink | Mode::File | Mode::TmuxFile => {
             let input = arguments.first().map(String::as_str).unwrap_or_default();
@@ -98,7 +103,11 @@ pub fn open(mode: Mode, arguments: &[String]) -> io::Result<i32> {
                 LinkKind::Location
             };
             let result = open_link(
-                Link { text: input, kind },
+                Link {
+                    text: input,
+                    kind,
+                    explicit_tmux: matches!(mode, Mode::TmuxLink | Mode::TmuxFile),
+                },
                 cwd,
                 source,
                 context,
@@ -292,7 +301,11 @@ fn open_link(
     route_scope: &str,
     pane: &str,
 ) -> i32 {
-    let Link { text: input, kind } = link;
+    let Link {
+        text: input,
+        kind,
+        explicit_tmux,
+    } = link;
     if input.is_empty() {
         return 0;
     }
@@ -301,6 +314,15 @@ fn open_link(
         LinkKind::File => Target::cli(input),
     };
     if source != "remote" {
+        // The tmux click path carries explicit identity. Its caller can
+        // inherit a TERM_PROGRAM from the shell that started that server.
+        if !explicit_tmux && crate::navigation::herdr::in_pane() {
+            return if open_herdr(&target, cwd, source) {
+                0
+            } else {
+                1
+            };
+        }
         if source == "nvim" && open_socket(Path::new(context), &target, cwd, source) {
             return 0;
         }
@@ -416,23 +438,10 @@ fn state_directory() -> Option<PathBuf> {
     Some(base.join("nvim-tmux-open"))
 }
 
-/// Consult only the editor identified by Herdr as this client's foreground.
-/// Uncertain identity, a missing callback, and RPC errors are not declines.
-pub(crate) fn consult_herdr_tab(
-    pid: u32,
-    pane: &str,
-    herdr_socket: &Path,
-    action: &str,
-    direction: &str,
-) -> Option<crate::navigation::Outcome> {
-    use std::io::{BufReader, Read, Write};
-    use std::os::unix::net::UnixStream;
-
+/// Connect once to the editor identified as foreground in the Herdr pane.
+/// Its scoped registration is only a candidate until we verify the peer.
+fn herdr_editor(pid: u32, pane: &str, herdr_socket: &Path) -> Option<(UnixStream, u32)> {
     let registry = state_directory()?.join("registry");
-    // Unlike the file opener, never consult the current or newest editor.
-    // Neovim's TUI launches a separate RPC-owning editor process. A private
-    // registration scoped to the Herdr socket and pane is only a candidate:
-    // prove the actual socket peer belongs to the foreground editor below.
     let scoped = registry.join("panes").join(registry_key([
         b"herdr",
         herdr_socket.as_os_str().as_encoded_bytes(),
@@ -453,7 +462,54 @@ pub(crate) fn consult_herdr_tab(
     if sockets.len() != 1 {
         return None;
     }
-    let (stream, peer) = sockets.pop()?;
+    sockets.pop()
+}
+
+fn open_herdr(target: &Target, cwd: &str, source: &str) -> bool {
+    let Some((pid, pane, path)) = crate::navigation::herdr::file_editor() else {
+        return false;
+    };
+    let Some((mut stream, _)) = herdr_editor(pid, &pane, &path) else {
+        return false;
+    };
+    // Use this same attested connection instead of asking `nvim --server`
+    // to reopen a pathname that could have changed in the meantime.
+    let timeout = Some(Duration::from_secs(3));
+    if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
+        return false;
+    }
+    let request = (
+        0_u8,
+        1_u32,
+        "nvim_exec_lua",
+        (
+            "return _G.nvim_tmux_open(...)",
+            (&target.file, target.line, target.column, cwd, source),
+        ),
+    );
+    let Ok(message) = rmp_serde::to_vec(&request) else {
+        return false;
+    };
+    if stream.write_all(&message).is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream).take(4096);
+    matches!(
+        rmp_serde::from_read::<_, (u8, u32, (), bool)>(&mut reader),
+        Ok((1, 1, (), true))
+    )
+}
+
+/// Consult only the editor identified by Herdr as this client's foreground.
+/// Uncertain identity, a missing callback, and RPC errors are not declines.
+pub(crate) fn consult_herdr_tab(
+    pid: u32,
+    pane: &str,
+    herdr_socket: &Path,
+    action: &str,
+    direction: &str,
+) -> Option<crate::navigation::Outcome> {
+    let (stream, peer) = herdr_editor(pid, pane, herdr_socket)?;
     // Send and receive on the attested socket, rather than reopening a
     // pathname that could now refer to a different peer.
     let deadline = Instant::now() + HERDR_TAB_RPC_BUDGET;

@@ -155,9 +155,10 @@ grep -Fq -- '--samples "${TERMNAV_PERFORMANCE_SAMPLES:-50}"' "$performance_suite
 for contract in \
   'name: Required' \
   'if: ${{ always() }}' \
-  'needs: [rust, tmux-floor, vscode-adapter, eza-current, image-paste, relay-performance, relay-performance-macos]' \
+  'needs: [rust, tmux-floor, herdr-pty, vscode-adapter, eza-current, image-paste, relay-performance, relay-performance-macos]' \
   'RUST_RESULT: ${{ needs.rust.result }}' \
   'TMUX_FLOOR_RESULT: ${{ needs.tmux-floor.result }}' \
+  'HERDR_PTY_RESULT: ${{ needs.herdr-pty.result }}' \
   'VSCODE_ADAPTER_RESULT: ${{ needs.vscode-adapter.result }}' \
   'EZA_CURRENT_RESULT: ${{ needs.eza-current.result }}' \
   'IMAGE_PASTE_RESULT: ${{ needs.image-paste.result }}' \
@@ -165,6 +166,7 @@ for contract in \
   'RELAY_PERFORMANCE_MACOS_RESULT: ${{ needs.relay-performance-macos.result }}' \
   'test "$RUST_RESULT" = success' \
   'test "$TMUX_FLOOR_RESULT" = success' \
+  'test "$HERDR_PTY_RESULT" = success' \
   'test "$VSCODE_ADAPTER_RESULT" = success' \
   'test "$EZA_CURRENT_RESULT" = success' \
   'test "$IMAGE_PASTE_RESULT" = success' \
@@ -215,6 +217,21 @@ for contract in \
   'TERMNAV_REQUIRE_TMUX: "1"' \
   'run: test/termnav-test --tmux-floor-smoke'; do
   [[ "$tmux_floor_job" == *"$contract"* ]] || fail "tmux floor CI is missing: $contract"
+done
+# The fleet lock owns both the selected release and the binary digest.
+herdr_pty_job=$(awk '
+  /^  herdr-pty:$/ { in_herdr = 1 }
+  in_herdr && /^  [^ ]/ && $0 != "  herdr-pty:" { exit }
+  in_herdr { print }
+' "$workflow")
+for contract in \
+  'runs-on: ubuntu-24.04' \
+  "cgraf78/actions/.github/actions/shell-ci-prereqs@$actions_sha" \
+  'profiles: neovim,python' \
+  'https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock' \
+  'sha256sum --check' \
+  'python3 test/support/herdr-pty.py --smoke'; do
+  [[ "$herdr_pty_job" == *"$contract"* ]] || fail "Herdr PTY CI is missing: $contract"
 done
 # Use a mismatched floor so even a runner that lost the smoke mode exits
 # before entering the full suite and invoking this contract again.
