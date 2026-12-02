@@ -90,7 +90,17 @@ fn asset_path_follows_the_installed_executable_shim() {
     for path in [&executable, &shim, &asset] {
         std::fs::create_dir_all(path.parent().unwrap()).expect("create fixture directory");
     }
-    std::fs::copy(env!("CARGO_BIN_EXE_termnav"), &executable).expect("install fixture binary");
+    // As with common::write_executable, keep the writer out of the parallel
+    // test process. Another test's fork can otherwise hold the writer open
+    // until exec and make this launch fail with ETXTBSY.
+    assert!(
+        Command::new("cp")
+            .arg(env!("CARGO_BIN_EXE_termnav"))
+            .arg(&executable)
+            .status()
+            .expect("copy fixture binary")
+            .success()
+    );
     std::fs::write(&asset, "# Fixture config\n").expect("install fixture asset");
     std::os::unix::fs::symlink("../../provider/bin/termnav", &shim).expect("link executable shim");
 
