@@ -1041,6 +1041,36 @@ check(
   not routes.is_herdr(owner_pane({}, "/usr/bin/herdr", true))
 )
 
+local function local_process(exe, argv, alternate, children)
+  local pane = owner_pane({ TERMNAV_HERDR_TABS = "true" }, exe, alternate)
+  pane.get_foreground_process_info = function()
+    return { executable = exe, argv = argv, pid = 42, children = children }
+  end
+  return pane
+end
+check("native paste recognizes a local Herdr remote attach",
+  routes.native_herdr_pid(local_process("/bin/herdr", { "herdr", "--remote", "nas" }, true)) == 42)
+check("native paste recognizes the Termnav wrapper's foreground group",
+  routes.native_herdr_pid(local_process("/bin/bash", {
+    "bash", "/pkg/lib/termnav/shell/herdr-attach.sh", "herdr", "--session", "ds", "--remote=nas",
+  }, true, {
+    [43] = { executable = "/bin/herdr", pid = 43, argv = { "herdr", "--remote=nas" } },
+  })) == 43)
+check("native paste ignores a Herdr wrapper after its client exited",
+  not routes.native_herdr_pid(local_process("/bin/bash", {
+    "bash", "/pkg/lib/termnav/shell/herdr-attach.sh", "herdr", "--remote=nas",
+  }, true)))
+check("native paste ignores an ordinary server-side SSH Herdr attachment",
+  not routes.native_herdr_pid(local_process("/bin/ssh", { "ssh", "nas", "herdr --remote foo" }, true)))
+check("native paste ignores the local-only Herdr client",
+  not routes.native_herdr_pid(local_process("/bin/herdr", { "herdr", "session", "attach", "foo" }, true)))
+check("native paste ignores Herdr if the alternate screen is not active",
+  not routes.native_herdr_pid(local_process("/bin/herdr", { "herdr", "--remote", "nas" }, false)))
+check("native paste does not mistake arguments to another launcher for a client",
+  not routes.native_herdr_pid(local_process("/bin/bash", {
+    "bash", "/tmp/herdr-attach.sh", "herdr", "--remote", "nas",
+  }, true)))
+
 local function last()
   return calls[#calls]
 end

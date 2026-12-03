@@ -82,12 +82,16 @@ local function run_until(limit)
 end
 
 local owner = "tmux"
+local native_pid
 local routes = {
   terminal_owner = function()
     return owner
   end,
   pane_id = function(pane)
     return pane.id
+  end,
+  native_herdr_pid = function()
+    return native_pid
   end,
   helper_command = function(name)
     return "/opt/termnav/bin/" .. name
@@ -105,6 +109,12 @@ end
 local window = {}
 function window:perform_action(action, pane)
   table.insert(actions, { action = action, pane = pane, timers = #timers, children = #children })
+end
+function window:active_pane()
+  return self.active
+end
+function window:is_focused()
+  return not self.background
 end
 
 local removed = {}
@@ -148,6 +158,52 @@ local function press(pane, path)
   local action = paster:paste_action()
   action.callback(window, pane)
 end
+
+-- macOS WezTerm's text reader sends nothing for a PNG-only pasteboard.
+-- Route a manual trigger only to the native Herdr frontend that still owns
+-- the selected pane. Fall back to one normal paste for text or probe failure.
+owner, native_pid = "terminal", 42
+wezterm.target_triple = "aarch64-apple-darwin"
+local herdr = new_pane("native")
+window.active = herdr
+local function native(succeeds)
+  actions, timers, children, herdr.sent = {}, {}, {}, {}
+  child_result = { succeeds, "", "" }
+  paster:paste_action().callback(window, herdr)
+end
+native(true)
+run_until(now)
+check("mac native Herdr: probes the clipboard without staging",
+  #children == 1 and children[1][3] == "probe")
+check("mac native Herdr: one image trigger, no text action",
+  joined(herdr) == "\27[200~\27[201~" and #actions == 0)
+native(false)
+run_until(now)
+check("mac native Herdr: normal text paste if the probe declines",
+  joined(herdr) == "" and #actions == 1 and actions[1].action.kind == "paste")
+native(true)
+window.active = new_pane("other")
+run_until(now)
+check("mac native Herdr: focus switch cancels late input", joined(herdr) == "" and #actions == 0)
+window.active = herdr
+native(true)
+window.background = true
+run_until(now)
+check("mac native Herdr: moving to another window cancels late input",
+  joined(herdr) == "" and #actions == 0)
+window.background = false
+native(true)
+native_pid = 43
+run_until(now)
+check("mac native Herdr: replacement process cancels late input",
+  joined(herdr) == "" and #actions == 0)
+wezterm.target_triple = "x86_64-unknown-linux-gnu"
+native(true)
+run_until(now)
+check("Linux native Herdr: normal clipboard mechanism remains unchanged",
+  joined(herdr) == "" and #actions == 1 and #children == 0)
+native_pid, wezterm.target_triple = nil, nil
+now = 0
 
 check("module exposes the protocol names", paste_image.user_var == "TERMNAV_PASTE_IMAGE"
   and paste_image.trigger == "\27[777010u")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -23,7 +24,7 @@ from paste_preview import (
     sample_png,
     write_zshrc,
 )
-from paste_preview_ssh import ssh_command
+from paste_preview_ssh import ssh_command, ssh_fixture
 
 T = TypeVar("T")
 HOME_DIRS = ("home", "config", "data", "cache", "state", "run", "tmp")
@@ -136,8 +137,8 @@ def environment(root: Path, binary: Path) -> dict[str, str]:
     }
 
 
-def write_config(root: Path, mode: str) -> tuple[Path, Path]:
-    """Load production Lua and use the documented tmux trigger binding."""
+def write_gui_config(root: Path) -> Path:
+    """Load the same paste action in both native Herdr and tmux test windows."""
     # WezTerm watches the config's parent directory. Continuous PTY log
     # writes elsewhere in the fixture must not reload the active Lua sender.
     lua = root / "client/config/wezterm.lua"
@@ -146,6 +147,7 @@ def write_config(root: Path, mode: str) -> tuple[Path, Path]:
 local assets = assert(os.getenv('TERMNAV_TEST_ASSETS')) .. '/lib/termnav/wezterm/'
 local routes = dofile(assets .. 'link-routes.lua').new(wezterm)
 local trigger = os.getenv('TERMNAV_TEST_PASTE_TRIGGER')
+local native = os.getenv('TERMNAV_TEST_NATIVE_HERDR')
 local paste_wezterm = wezterm
 local report
 if trigger then
@@ -159,17 +161,17 @@ if trigger then
   -- child outcome without launching another clipboard read on a timeout.
   paste_wezterm = setmetatable({
     run_child_process = function(args)
-      report('stage started')
+      report(args[3] .. ' started')
       local ok, succeeded, stdout, stderr = pcall(wezterm.run_child_process, args)
       if not ok then
-        report('stage raised: ' .. tostring(succeeded))
+        report(args[3] .. ' raised: ' .. tostring(succeeded))
         error(succeeded)
       end
       if succeeded then
-        report('stage succeeded')
+        report(args[3] .. ' succeeded')
       else
         local detail = stderr == '' and 'no child diagnostic' or tostring(stderr)
-        report('stage failed: ' .. detail:sub(1, 2000))
+        report(args[3] .. ' failed: ' .. detail:sub(1, 2000))
       end
       return succeeded, stdout, stderr
     end,
@@ -190,9 +192,21 @@ if trigger and wezterm.gui then
     local window = wezterm.gui.gui_windows()[1]
     local pane = window and window:active_pane()
     if not pane then return false end
-    -- The remote prompt can arrive before WezTerm sees the tmux user vars.
     local owner = routes.terminal_owner(pane)
-    if owner ~= 'tmux' then
+    if native then
+      if not window:is_focused() then
+        if last_owner ~= 'unfocused' then report('waiting for GUI focus') end
+        last_owner = 'unfocused'
+        return false
+      end
+      -- Observe native attachment without asking the new routing method, so
+      -- an old provider still reaches the gesture and fails at delivery.
+      if not pane:is_alt_screen_active() or
+          not pane:get_lines_as_text(100):find(native, 1, true) then
+        return false
+      end
+    elseif owner ~= 'tmux' then
+      -- The remote prompt can arrive before the tmux user vars.
       if owner ~= last_owner then report('waiting for tmux ownership: ' .. owner) end
       last_owner = owner
       return false
@@ -203,7 +217,7 @@ if trigger and wezterm.gui then
     return true
   end
   local function poll()
-    if not try_paste() then wezterm.time.call_after(0.1, poll) end
+    if not try_paste() or native then wezterm.time.call_after(0.1, poll) end
   end
   wezterm.time.call_after(0.1, poll)
 end
@@ -217,13 +231,20 @@ return {
   front_end = trigger and 'WebGpu' or 'Software',
   font = wezterm.font(trigger and 'Menlo' or 'DejaVu Sans Mono'),
   enable_tab_bar = false,
-  initial_cols = 110,
+  enable_kitty_keyboard = native ~= nil,
+  initial_cols = native and 140 or 110,
   initial_rows = 30,
   keys = { { key = 'v', mods = 'CTRL', action = paste_action } },
 }
 """,
         encoding="utf-8",
     )
+    return lua
+
+
+def write_config(root: Path, mode: str) -> tuple[Path, Path]:
+    """Use the documented tmux trigger binding in the image preview fixture."""
+    lua = write_gui_config(root)
     tmux = root / "tmux.conf"
     # tmux 3.8 skips its fast-input heuristic for bracketed-paste clients.
     # Exercise its default here while the PTY fixture retains the older wiring.
@@ -518,6 +539,130 @@ def exercise(
         run(["tmux", "-N", "-S", socket, "kill-server"], env, check=False)
 
 
+def exercise_native_herdr(root: Path, binary: Path, assets: Path, image: Path) -> None:
+    """Paste real macOS clipboard contents through a stock native Herdr attachment."""
+    root.mkdir(mode=0o700)
+    client = environment(root / "client", binary)
+    server = environment(root / "server", binary)
+    herdr = Path(os.environ["TERMNAV_TEST_HERDR"]).resolve(strict=True)
+    trigger = root / "paste-trigger"
+    status = root / "paste-status"
+    prompt = "native-paste-ci> "
+    client.update(
+        TERMNAV_TEST_ASSETS=str(assets),
+        TERMNAV_TEST_NATIVE_HERDR=prompt.rstrip(),
+        TERMNAV_TEST_PASTE_TRIGGER=str(trigger),
+        TERMNAV_TEST_PASTE_STATUS=str(status),
+    )
+    config = (
+        "onboarding = false\n[remote]\nmanage_ssh_config = false\n"
+        "[update]\nmanifest_check = false\nversion_check = false\n"
+    )
+    for env in (client, server):
+        dest = Path(env["XDG_CONFIG_HOME"]) / "herdr/config.toml"
+        dest.parent.mkdir()
+        dest.write_text(config)
+        (Path(env["HOME"]) / ".local/bin/herdr").symlink_to(herdr)
+    (Path(server["ZDOTDIR"]) / ".zshrc").write_text(f"PS1={shlex.quote(prompt)}\nbindkey -e\n")
+
+    # Herdr launches its ordinary -T SSH bridge. The existing preview fixture
+    # supplies ephemeral SSH keys and private sshd state, without a listener.
+    sshd = Path(os.environ["TERMNAV_TEST_SSHD"]).resolve(strict=True)
+    options, target = ssh_fixture(root, server, sshd=sshd)
+    ssh = Path(client["HOME"]) / ".local/bin/ssh"
+    ssh.write_text(f'#!/bin/sh\nexec {shlex.join(options)} "$@"\n')
+    ssh.chmod(0o700)
+
+    lua = write_gui_config(root)
+    gui = [
+        os.environ["CI_WEZTERM_PINNED_GUI"],
+        "--config-file",
+        str(lua),
+        "start",
+        "--always-new-process",
+        "--",
+        str(herdr),
+        "--remote",
+        target,
+        "--session",
+        "paste-ci",
+    ]
+    session = [str(herdr), "--session", "paste-ci"]
+    socket = Path(server["XDG_CONFIG_HOME"]) / "herdr/sessions/paste-ci/herdr.sock"
+    helper = str(root.parent / "paste-preview-macos")
+    staging = Path(server["TMPDIR"])
+    clipboard_env = os.environ.copy()
+
+    def detail() -> str:
+        return status.read_text() if status.is_file() else "No GUI gesture consumed"
+
+    with process([*session, "server"], server, root / "herdr.log"):
+        until("the private Herdr API socket", socket.is_socket)
+        workspace = json.loads(
+            run(
+                [
+                    *session,
+                    "workspace",
+                    "create",
+                    "--label",
+                    "Native paste",
+                    "--focus",
+                    "--cwd",
+                    server["HOME"],
+                ],
+                server,
+            )
+        )
+        pane = workspace["result"]["root_pane"]["pane_id"]
+
+        def screen() -> bytes:
+            return run([*session, "pane", "read", pane], server).replace(b"\n", b"")
+
+        with process(gui, client, root / "wezterm.log") as window:
+            try:
+                pid = str(window.pid)
+                until(
+                    "the native WezTerm window", lambda: run([helper, "window", pid], clipboard_env)
+                )
+                run([helper, "activate", pid], clipboard_env)
+                for command in (["clipboard-text"], ["clipboard-mixed", str(image)]):
+                    marker = command[0]
+                    expected = marker.encode()
+                    run([helper, *command, marker], clipboard_env)
+                    trigger.touch(exist_ok=False)
+                    until(
+                        f"native Herdr {marker} delivered as normal text",
+                        lambda expected=expected: expected in screen(),
+                        seconds=25,
+                        detail=lambda: f"{detail()}\nscreen: {screen()[-300:]!r}",
+                    )
+                    assert not list(staging.glob("herdr-clipboard-images-*/*.png")), (
+                        f"{marker} pasted an image instead of text"
+                    )
+
+                run([helper, "clipboard", str(image)], clipboard_env)
+                trigger.touch(exist_ok=False)
+                (clip,) = until(
+                    "a PNG staged through the native Herdr bridge",
+                    lambda: list(staging.glob("herdr-clipboard-images-*/*.png")),
+                    detail=detail,
+                )
+                until(
+                    "native Herdr clipboard path in the same pane",
+                    lambda: os.fsencode(clip) in screen(),
+                    detail=detail,
+                )
+                assert clip.read_bytes() == image.read_bytes(), "native Herdr changed the PNG"
+                print(
+                    "PASS: macOS WezTerm native Herdr text, mixed clipboard, and PNG over SSH",
+                    flush=True,
+                )
+            finally:
+                # End the server before closing the GUI so the attached client
+                # and its SSH bridge also leave their PTYs normally.
+                run([*session, "server", "stop"], server, check=False)
+
+
 def main(binary: Path, assets: Path) -> None:
     """Use a private X server or the GitHub-hosted macOS desktop."""
     macos = sys.platform == "darwin"
@@ -547,6 +692,7 @@ def main(binary: Path, assets: Path) -> None:
             )
             for mode in ("blocks", "sixel"):
                 exercise(root / mode, binary, assets, None, image, mode)
+            exercise_native_herdr(root / "native-herdr", binary, assets, image)
             return
         display_file = root / "display"
         with display_file.open("wb", buffering=0) as output:

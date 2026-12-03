@@ -192,6 +192,8 @@ for contract in \
   'platform: macos-arm64' \
   'target: aarch64-apple-darwin' \
   'profiles: tmux-pinned,wezterm-pinned' \
+  'bash test/support/install-ci-herdr macos-aarch64 "$herdr"' \
+  'TERMNAV_TEST_HERDR=' \
   'test -n "$CI_WEZTERM_PINNED_RELEASE"' \
   'test "$("$CI_WEZTERM_PINNED_BIN" --version)" = "wezterm $CI_WEZTERM_PINNED_VERSION"' \
   'test -x "$CI_WEZTERM_PINNED_GUI"' \
@@ -218,7 +220,7 @@ for contract in \
   'run: test/termnav-test --tmux-floor-smoke'; do
   [[ "$tmux_floor_job" == *"$contract"* ]] || fail "tmux floor CI is missing: $contract"
 done
-# The fleet lock owns both the selected release and the binary digest.
+# Both CI cases use the fleet lock for the release and binary digest.
 herdr_pty_job=$(awk '
   /^  herdr-pty:$/ { in_herdr = 1 }
   in_herdr && /^  [^ ]/ && $0 != "  herdr-pty:" { exit }
@@ -228,10 +230,18 @@ for contract in \
   'runs-on: ubuntu-24.04' \
   "cgraf78/actions/.github/actions/shell-ci-prereqs@$actions_sha" \
   'profiles: neovim,python' \
-  'https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock' \
-  'sha256sum --check' \
+  'bash test/support/install-ci-herdr linux-x86_64' \
   'python3 test/support/herdr-pty.py --smoke'; do
   [[ "$herdr_pty_job" == *"$contract"* ]] || fail "Herdr PTY CI is missing: $contract"
+done
+herdr_installer=$(cat "$root/test/support/install-ci-herdr")
+# shellcheck disable=SC2016 # Inspect literal variables in the shared installer.
+for contract in \
+  'https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock' \
+  'shasum -a 256 --check' \
+  'sha256sum --check' \
+  'herdr ${version#v}'; do
+  [[ "$herdr_installer" == *"$contract"* ]] || fail "Herdr fixture installer is missing: $contract"
 done
 # Use a mismatched floor so even a runner that lost the smoke mode exits
 # before entering the full suite and invoking this contract again.

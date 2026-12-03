@@ -340,6 +340,67 @@ function M.new(wezterm, options)
     return basename(name)
   end
 
+  local function remote_herdr_pid(process)
+    if
+      type(process) ~= "table"
+      or basename(process.executable) ~= "herdr"
+      or type(process.argv) ~= "table"
+      or type(process.pid) ~= "number"
+    then
+      return nil
+    end
+    for index = 2, #process.argv do
+      local argument = process.argv[index]
+      if argument == "--" then
+        break
+      end
+      if
+        argument == "--remote" and process.argv[index + 1]
+        or type(argument) == "string" and argument:match("^%-%-remote=.+$")
+      then
+        return process.pid
+      end
+    end
+    return nil
+  end
+
+  --- Return the local native client that can read this desktop's clipboard.
+  --- Unlike tab ownership, a remote-set OSC user variable is not sufficient.
+  function routes.native_herdr_pid(pane)
+    if
+      not pane
+      or type(pane.get_foreground_process_info) ~= "function"
+      or type(pane.is_alt_screen_active) ~= "function"
+      or not pane:is_alt_screen_active()
+    then
+      return nil
+    end
+    local ok, foreground = pcall(pane.get_foreground_process_info, pane)
+    if not ok or type(foreground) ~= "table" then
+      return nil
+    end
+    local pid = remote_herdr_pid(foreground)
+    if pid then
+      return pid
+    end
+    -- DS's optional provider holds the foreground process group so it can
+    -- clear the tab marker on exit. Identify its live child, not just its argv.
+    local script = type(foreground.argv) == "table" and foreground.argv[2]
+    if
+      basename(foreground.executable) == "bash"
+      and type(script) == "string"
+      and script:match("/lib/termnav/shell/herdr%-attach%.sh$")
+    then
+      for _, child in pairs(foreground.children or {}) do
+        pid = remote_herdr_pid(child)
+        if pid then
+          return pid
+        end
+      end
+    end
+    return nil
+  end
+
   -- An explicit TERMNAV_BIN_DIR wins, then the installer's ~/.local/bin, then
   -- PATH lookup of the bare name.
   function routes.helper_command(name)

@@ -76,7 +76,7 @@ configuration, and `man termnav` has the complete command syntax.
   control-character policy on every `TERMNAV_OPEN_URL` value, because any
   program whose output reaches the terminal can set it; rejected values are
   logged as a warning without the value and never opened.
-- `termnav paste-image stage|receive|preview ...`: deliver a desktop
+- `termnav paste-image stage|probe|receive|preview ...`: deliver a desktop
   clipboard image to the active tmux pane and preview it at a zsh prompt;
   see [Clipboard image paste](#clipboard-image-paste).
 - `termnav nvim open MODE ...`: open a target in the narrowest eligible editor
@@ -367,7 +367,7 @@ resized, zoomed or split, or the screen is cleared. The server keeps at most
 
 ### Flow
 
-1. **Gesture.** `paste-image.lua`'s Ctrl-V action always performs WezTerm's
+1. **Gesture.** In the tmux workflow, `paste-image.lua`'s Ctrl-V action performs WezTerm's
    normal `PasteFrom("Clipboard")` first, immediately. Only when the pane's
    terminal owner is tmux (the `link-routes.lua` policy) does a scheduled
    callback run `termnav paste-image stage`. On exit `0` WezTerm arms that
@@ -419,6 +419,11 @@ line without a newline to an owner-only `stage-*.b64` file in
 `$XDG_RUNTIME_DIR/termnav-UID/paste-image/` (the private runtime directory, below the temporary directory when `XDG_RUNTIME_DIR` is unset),
 prints that path, and exits `0`. A reader failure, timeout, non-PNG data, or
 an oversized image exits `1`.
+
+`termnav paste-image probe` checks only macOS pasteboard metadata. It exits
+`0` for an image-only clipboard, `3` for text, files, no image, or an
+unsupported platform, and `1` if the metadata reader fails. It writes no
+image. Native Herdr uses its own clipboard reader and transport.
 
 `TERMNAV_PASTE_IMAGE_CLIPBOARD` replaces the platform reader with a command
 run as `COMMAND types` (print offered MIME types, one per line) and
@@ -666,7 +671,10 @@ and transmit it to the attached remote Herdr pane. For example, with a
 matching Herdr available on both machines, use
 `herdr --session ds --remote nas` and the client's image-paste key
 (Ctrl+V by default). The server stages the image and types its remote path
-into the pane. This is separate from a remote TUI started inside a
+into the pane. In WezTerm on macOS, the Termnav Ctrl-V action probes the
+clipboard for an image-only offer and wakes the local native Herdr client.
+Normal paste still handles text and files, and an ordinary SSH/ET shell
+never takes this branch. This is separate from a remote TUI started inside a
 `ds` SSH/ET terminal, which has no local Herdr clipboard endpoint.
 
 ## Neovim integration options

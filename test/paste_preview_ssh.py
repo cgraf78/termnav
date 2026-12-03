@@ -20,6 +20,12 @@ def ssh_command(
     under test. The proxy owns sshd's stdin/stdout, so closing the client also
     closes the transport without a listener or a separate server to stop.
     """
+    options, target = ssh_fixture(root, environment, sshd=sshd)
+    return [*options, "-tt", target, 'cd "$HOME" && exec ' + shlex.join(command)]
+
+
+def ssh_fixture(root: Path, environment: dict[str, str], *, sshd: Path) -> tuple[list[str], str]:
+    """Return authenticated ssh options without imposing PTY or command arguments."""
     fixture = Path(tempfile.mkdtemp(prefix="ssh-", dir=root)).resolve()
     user = pwd.getpwuid(os.getuid()).pw_name
     host = "paste-preview.invalid"
@@ -79,7 +85,6 @@ def ssh_command(
         "/usr/bin/ssh",
         "-F",
         "/dev/null",
-        "-tt",
         "-o",
         "BatchMode=yes",
         "-o",
@@ -98,6 +103,4 @@ def ssh_command(
         "ProxyCommand=" + proxy.replace("%", "%%"),
         "-o",
         "IdentityFile=" + config_path(fixture / "user", expands_tokens=True),
-        f"{user}@{host}",
-        'cd "$HOME" && exec ' + shlex.join(command),
-    ]
+    ], f"{user}@{host}"

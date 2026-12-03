@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Fetch the managed Dotfiles Herdr binary for an isolated CI fixture.
+set -euo pipefail
+
+target=$1
+destination=$2
+case "$target" in
+  linux-x86_64 | macos-aarch64) ;;
+  *)
+    printf 'unsupported Herdr fixture target: %s\n' "$target" >&2
+    exit 1
+    ;;
+esac
+
+# Both jobs use the fleet's actual pin and verify its platform-specific digest.
+lock=$(mktemp)
+trap 'rm -f -- "$lock"' EXIT
+fetch() {
+  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 "$@"
+}
+fetch -o "$lock" https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock
+read -r version repo tag extra <"$lock"
+case "$repo" in
+  cgraf78/herdr-builds | herdrdev/herdr) ;;
+  *) exit 1 ;;
+esac
+[[ -z "$extra" && "$version" =~ ^v[0-9A-Za-z.+-]+$ && "$tag" =~ ^v[0-9A-Za-z.+-]+$ ]]
+checksum=$(awk -v target="$target" '$1 == target && NF == 2 { print $2 }' "$lock")
+[[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
+mkdir -p -- "${destination%/*}"
+fetch -o "$destination" "https://github.com/$repo/releases/download/$tag/herdr-$target"
+if [[ "$target" == macos-aarch64 ]]; then
+  printf '%s  %s\n' "$checksum" "$destination" | shasum -a 256 --check
+else
+  printf '%s  %s\n' "$checksum" "$destination" | sha256sum --check
+fi
+chmod u+x "$destination"
+test "$("$destination" --version)" = "herdr ${version#v}"

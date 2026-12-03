@@ -77,6 +77,30 @@ pub fn stage() -> io::Result<Staged> {
     Ok(Staged::Path(path))
 }
 
+/// Check whether the clipboard advertises an image without text or files.
+///
+/// WezTerm uses this on macOS for native Herdr, which reads and transfers
+/// the image itself. Probing never reads a PNG or creates a staging file.
+/// Platforms with no probe implementation decline.
+///
+/// # Errors
+///
+/// Returns an error if the clipboard metadata reader fails or times out.
+pub fn probe() -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("osascript");
+        command.arg("-e").arg(apple_script(PROBE_SCRIPT));
+        let output = run(&mut command, Instant::now() + READ_TIMEOUT, 64)?;
+        if !output.status.success() {
+            return Err(io::Error::other("could not inspect the macOS pasteboard"));
+        }
+        Ok(output.stdout.trim_ascii() == b"image")
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(false)
+}
+
 /// Create a new owner-only file, refusing to follow or replace anything.
 pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     OpenOptions::new()
@@ -194,6 +218,17 @@ const READ_SCRIPT: &str = r#"on run argv
     return "none"
   end try
   return "png"
+end run"#;
+
+/// File offers still belong to WezTerm's ordinary paste path. Only read
+/// pasteboard types here, then reuse the existing text/image classifier.
+#[cfg(target_os = "macos")]
+const PROBE_SCRIPT: &str = r#"on run
+  set entries to clipboard info
+  repeat with entry in entries
+    if (item 1 of entry) is in {«class furl», «class hfs »} then return "none"
+  end repeat
+  return decide(entries)
 end run"#;
 
 /// Join the decide handler with a run handler into one osascript program.
