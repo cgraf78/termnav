@@ -676,6 +676,11 @@ clipboard for an image-only offer and wakes the local native Herdr client.
 Normal paste still handles text and files, and an ordinary SSH/ET shell
 never takes this branch. This is separate from a remote TUI started inside a
 `ds` SSH/ET terminal, which has no local Herdr clipboard endpoint.
+To check the installed integration, take a fresh screenshot to the macOS
+clipboard, type `file -- ` in a remote shell pane, and press Ctrl+V. Run
+the command after the image path appears. It should identify a PNG on the
+remote machine. This also works when the native client's OpenSSH connection
+is carried over ET.
 
 ## Neovim integration options
 
