@@ -6,6 +6,10 @@ M.user_var = "TERMNAV_PASTE_IMAGE"
 -- tmux matches this CSI-u sequence as user-keys[14].
 M.trigger = "\27[777010u"
 
+-- Native Herdr recognizes an empty bracketed paste as a request to read its
+-- local image clipboard, independent of the client's raw-key binding.
+local herdr_image_trigger = "\27[200~\27[201~"
+
 -- An arm lasts this long after Ctrl-V. A `ready` announcement after it, from
 -- another pane, or a second one for the same arm sends nothing.
 local arm_seconds = 10
@@ -66,6 +70,7 @@ function M.new(wezterm, opts)
   local armed = nil
   local transfer = nil
   local staging = false
+  local native_probes = {}
 
   local function call_after(delay, callback)
     wezterm.time.call_after(delay, callback)
@@ -257,10 +262,69 @@ function M.new(wezterm, opts)
     end
   end
 
-  -- Paste text exactly as before, then, for tmux panes only, stage the
-  -- clipboard image in a scheduled callback and ask tmux for a receiver.
-  function paster:paste(window_, pane)
+  local function paste_text(window_, pane)
     window_:perform_action(wezterm.action.PasteFrom("Clipboard"), pane)
+  end
+
+  local function native_pid(pane)
+    if
+      not (wezterm.target_triple or ""):match("%-apple%-darwin$")
+      or type(routes.native_herdr_pid) ~= "function"
+    then
+      return nil
+    end
+    return routes.native_herdr_pid(pane)
+  end
+
+  local function paste_native(window_, pane, pid)
+    local id = pane_id(pane)
+    if
+      id == ""
+      or type(window_.active_pane) ~= "function"
+      or not wezterm.time
+      or type(wezterm.time.call_after) ~= "function"
+    then
+      return paste_text(window_, pane)
+    end
+    if native_probes[id] then
+      return
+    end
+    local function is_current()
+      local ok, matched = pcall(function()
+        return (type(window_.is_focused) ~= "function" or window_:is_focused())
+          and pane_id(window_:active_pane()) == id
+          and native_pid(pane) == pid
+      end)
+      return ok and matched
+    end
+    native_probes[id] = true
+    call_after(0, function()
+      if not is_current() then
+        native_probes[id] = nil
+        return
+      end
+      local ok, image_only = pcall(wezterm.run_child_process, { termnav(), "paste-image", "probe" })
+      native_probes[id] = nil
+      if not is_current() then
+        return
+      end
+      if ok and image_only then
+        pane:send_text(herdr_image_trigger)
+      else
+        paste_text(window_, pane)
+      end
+    end)
+  end
+
+  -- On macOS WezTerm emits no paste bytes for a PNG-only pasteboard, so
+  -- select one action explicitly for a native Herdr frontend. Let WezTerm
+  -- paste first everywhere else, then stage an image only for tmux.
+  function paster:paste(window_, pane)
+    local pid = native_pid(pane)
+    if pid then
+      return paste_native(window_, pane, pid)
+    end
+    paste_text(window_, pane)
     if staging or transfer then
       return
     end

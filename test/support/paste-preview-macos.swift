@@ -8,19 +8,35 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-/// Publish only the PNG flavor so Termnav exercises its image-only paste route.
-func seedClipboard(_ path: URL) throws {
+/// The fixture may only alter a disposable hosted runner's desktop state.
+func requireHostedRunner() {
     let environment = ProcessInfo.processInfo.environment
     guard environment["GITHUB_ACTIONS"] == "true",
           environment["RUNNER_ENVIRONMENT"] == "github-hosted"
     else {
-        fail("the native clipboard test requires an isolated GitHub-hosted runner")
+        fail("the native desktop test requires an isolated GitHub-hosted runner")
     }
+}
+
+func fixtureClipboard() -> NSPasteboard {
+    requireHostedRunner()
+    return NSPasteboard.general
+}
+
+/// Publish a pure PNG or a mixed PNG/text clipboard without format conversion.
+func seedClipboard(_ path: URL, text: String? = nil) throws {
     let png = try Data(contentsOf: path)
-    let clipboard = NSPasteboard.general
-    clipboard.clearContents()
-    guard clipboard.setData(png, forType: .png) else {
+    let clipboard = fixtureClipboard()
+    let item = NSPasteboardItem()
+    guard item.setData(png, forType: .png) else {
         fail("could not publish the PNG to the test runner's pasteboard")
+    }
+    if let text, !item.setString(text, forType: .string) {
+        fail("could not publish mixed clipboard text to the test runner's pasteboard")
+    }
+    clipboard.clearContents()
+    guard clipboard.writeObjects([item]) else {
+        fail("could not replace the test runner's pasteboard")
     }
 }
 
@@ -81,19 +97,38 @@ func hasPreview(_ path: URL) -> Bool {
     }
 }
 
-guard CommandLine.arguments.count == 3 else {
-    fail("usage: paste-preview-macos clipboard <png> | window <pid> | preview <png>")
+let arguments = CommandLine.arguments
+guard arguments.count >= 2,
+      arguments.count == (arguments[1] == "clipboard-mixed" ? 4 : 3)
+else {
+    fail("usage: paste-preview-macos clipboard <png> | clipboard-text <text> | " +
+         "clipboard-mixed <png> <text> | window <pid> | activate <pid> | preview <png>")
 }
-let argument = CommandLine.arguments[2]
-switch CommandLine.arguments[1] {
+let argument = arguments[2]
+switch arguments[1] {
 case "clipboard":
     do { try seedClipboard(URL(fileURLWithPath: argument)) }
     catch { fail("\(error.localizedDescription)") }
+case "clipboard-mixed":
+    do { try seedClipboard(URL(fileURLWithPath: argument), text: arguments[3]) }
+    catch { fail("\(error.localizedDescription)") }
+case "clipboard-text":
+    let clipboard = fixtureClipboard()
+    clipboard.clearContents()
+    guard clipboard.setString(argument, forType: .string) else {
+        fail("could not publish text to the test runner's pasteboard")
+    }
 case "window":
     guard let pid = pid_t(argument), pid > 0 else { fail("invalid process ID: \(argument)") }
     findWindow(pid: pid)
+case "activate":
+    requireHostedRunner()
+    guard let pid = pid_t(argument), pid > 0,
+          let app = NSRunningApplication(processIdentifier: pid),
+          app.isActive || app.activate(options: [.activateIgnoringOtherApps])
+    else { fail("could not activate the test window for process \(argument)") }
 case "preview":
     if hasPreview(URL(fileURLWithPath: argument)) { print("yes") }
 default:
-    fail("unknown command: \(CommandLine.arguments[1])")
+    fail("unknown command: \(arguments[1])")
 }

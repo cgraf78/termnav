@@ -8,6 +8,7 @@ use crate::paste_image::{preview, receive, stage};
 
 const HELP: &str = r#"usage:
   termnav paste-image stage
+  termnav paste-image probe
   termnav paste-image receive --target-pane PANE --client-name NAME
        [--client-pid PID --client-tty TTY] [--tmux-socket PATH]
   termnav paste-image preview [--mode sixel|blocks] [--rows N] -- PATH
@@ -44,6 +45,15 @@ pub fn run(
             }
         },
         Some("stage") => usage(stderr, "stage accepts no arguments"),
+        Some("probe") if arguments.len() == 1 => match stage::probe() {
+            Ok(true) => Ok(0),
+            Ok(false) => Ok(3),
+            Err(error) => {
+                writeln!(stderr, "termnav paste-image probe: {error}")?;
+                Ok(1)
+            }
+        },
+        Some("probe") => usage(stderr, "probe accepts no arguments"),
         Some("receive") => match parse_receive(&arguments[1..]) {
             Ok(options) => Ok(receive::run(&options, stdout)),
             Err(message) => usage(stderr, &message),

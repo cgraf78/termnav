@@ -86,23 +86,8 @@ jobs:
       - name: Exercise Herdr using the managed Dotfiles build
         shell: bash
         run: |
-          lock="$RUNNER_TEMP/herdr-build.lock"
           herdr="$RUNNER_TEMP/herdr-linux-x86_64"
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
-            -o "$lock" https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock
-          read -r version repo tag extra < "$lock"
-          case "$repo" in
-            cgraf78/herdr-builds | herdrdev/herdr) ;;
-            *) exit 1 ;;
-          esac
-          [[ -z "$extra" && "$version" =~ ^v[0-9A-Za-z.+-]+$ && "$tag" =~ ^v[0-9A-Za-z.+-]+$ ]]
-          checksum=$(awk '$1 == "linux-x86_64" && NF == 2 { print $2 }' "$lock")
-          [[ "$checksum" =~ ^[0-9a-f]{64}$ ]]
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
-            -o "$herdr" "https://github.com/$repo/releases/download/$tag/herdr-linux-x86_64"
-          printf '%s  %s\n' "$checksum" "$herdr" | sha256sum --check
-          chmod u+x "$herdr"
-          test "$("$herdr" --version)" = "herdr ${version#v}"
+          bash test/support/install-ci-herdr linux-x86_64 "$herdr"
           cargo build --locked
           python3 test/support/herdr-pty.py --smoke "$herdr" "$(command -v nvim)" target/debug/termnav
 
@@ -322,6 +307,9 @@ jobs:
           # Apple's sshd rejects audit sessions for stdio proxy connections.
           brew install openssh
           printf 'TERMNAV_TEST_SSHD=%s/sbin/sshd\n' "$(brew --prefix openssh)" >> "$GITHUB_ENV"
+          herdr="$RUNNER_TEMP/termnav-herdr/herdr"
+          bash test/support/install-ci-herdr macos-aarch64 "$herdr"
+          printf 'TERMNAV_TEST_HERDR=%s\n' "$herdr" >> "$GITHUB_ENV"
       - name: Exercise both previews with the packaged Termnav
         shell: bash
         env:

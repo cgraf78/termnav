@@ -293,6 +293,11 @@ failure (1); standard output is never used. Success means the request was
 written, not that the terminal acted on it. Callers should fall back to their
 own opener on any nonzero status.
 .TP
+.B paste-image probe
+Inspect macOS pasteboard metadata without staging or reading an image.
+Exit 0 for an image-only clipboard, 3 for text, files, no image, or an
+unsupported platform, and 1 if the metadata reader fails.
+.TP
 .B paste-image stage
 Reads the desktop clipboard through reader subprocesses limited to five
 seconds in total (validation and encoding follow outside that limit): on
