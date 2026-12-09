@@ -1225,13 +1225,32 @@ _assert_eq "setup: newline runtime publishes a readable fallback socket record" 
 echo ""
 echo "=== nvim setup ==="
 
-result=$(_nvim_lua "
-  local real_uv = vim.uv
-  local uv = vim.loop
-  vim.uv = nil
-  local real_new_timer = uv.new_timer
+# Load vscode-focus.lua against a libuv proxy whose new_timer is a test
+# double. Patching or hiding the shared libuv table instead would also
+# break vim.wait(), which from Neovim 0.13 on is implemented in Lua and
+# creates its own timer through vim.uv (neovim/neovim#38116). The
+# module captures `vim.uv or vim.loop` at load time, so swapping the global
+# only around dofile() scopes the double to the module under test. `field`
+# names the global the module finds ('uv', or 'loop' to cover the fallback
+# for Neovim without vim.uv).
+focus_loader="
+  local function load_focus(field, new_timer, options)
+    local real_uv, real_loop = vim.uv, vim.loop
+    local proxy = setmetatable({ new_timer = new_timer }, {
+      __index = real_uv or real_loop,
+    })
+    vim.uv = nil
+    vim[field] = proxy
+    local ok, module = pcall(dofile, '$TERMNAV_ROOT/lib/termnav/nvim/vscode-focus.lua')
+    vim.uv, vim.loop = real_uv, real_loop
+    assert(ok, module)
+    return module.new(options)
+  end
+"
+
+result=$(_nvim_lua "$focus_loader
   local timers = {}
-  uv.new_timer = function()
+  local function new_timer()
     local timer = { closed = false, stopped = false }
     function timer:start(_, _, callback)
       self.callback = callback
@@ -1246,7 +1265,7 @@ result=$(_nvim_lua "
     return timer
   end
 
-  local publisher = dofile('$TERMNAV_ROOT/lib/termnav/nvim/vscode-focus.lua').new({
+  local publisher = load_focus('loop', new_timer, {
     command = { '/unused' },
     observed = function() return 1234 end,
     source = 'nvim-test',
@@ -1254,23 +1273,20 @@ result=$(_nvim_lua "
   })
   publisher.focus()
   local first = timers[1]
+  -- Assert before the event loop runs the scheduled claim: its reschedule
+  -- would also close a leftover handle and hide a callback that leaks it.
   first.callback()
-  vim.wait(100, function() return #timers == 2 end)
   print(tostring(first.stopped))
   print(tostring(first.closed))
   publisher.dispose()
-  uv.new_timer = real_new_timer
-  vim.uv = real_uv
 ")
 expected="$(printf 'true\ntrue')"
 _assert_eq "nvim focus: fired heartbeat closes its libuv timer handle" \
   "$expected" "$result"
 
-result=$(_nvim_lua "
-  local uv = vim.uv or vim.loop
-  local real_new_timer = uv.new_timer
+result=$(_nvim_lua "$focus_loader
   local timers = {}
-  uv.new_timer = function()
+  local function new_timer()
     local timer = {}
     function timer:start(_, _, callback) self.callback = callback end
     function timer:stop() end
@@ -1279,7 +1295,7 @@ result=$(_nvim_lua "
     return timer
   end
 
-  local publisher = dofile('$TERMNAV_ROOT/lib/termnav/nvim/vscode-focus.lua').new({
+  local publisher = load_focus(vim.uv and 'uv' or 'loop', new_timer, {
     command = { '/unused' },
     observed = function() return 1234 end,
     source = 'nvim-test',
@@ -1291,7 +1307,6 @@ result=$(_nvim_lua "
   vim.wait(100, function() return #timers == 2 end)
   print(#timers)
   publisher.dispose()
-  uv.new_timer = real_new_timer
 ")
 expected="$(printf '1\n2')"
 _assert_eq "nvim focus: detached or hidden panes keep probing for reattach" \
