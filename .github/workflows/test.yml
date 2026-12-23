@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   rust:
-    uses: cgraf78/actions/.github/workflows/rust-ci.yml@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+    uses: cgraf78/actions/.github/workflows/rust-ci.yml@357732c728cd8a8a4d991259db5a394f15bf5e67
     with:
       # The pull request already ran macOS on the files that a merge pushes.
       macos-on-main: when-changed
@@ -54,11 +54,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/rust-toolchain@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           toolchain: stable
       - name: Install the exact tmux floor
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           matrix-name: Ubuntu
           profiles: python,tmux-floor-exact
@@ -77,11 +77,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/rust-toolchain@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           toolchain: stable
       - name: Install Neovim and Python
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           matrix-name: Ubuntu
           profiles: neovim,python
@@ -112,7 +112,7 @@ jobs:
       # files, so `.github/cgraf78-actions.lock` cannot be interpolated. This gate
       # verifies every unavoidable cgraf78/actions literal still matches that
       # single reviewed dependency decision.
-      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@357732c728cd8a8a4d991259db5a394f15bf5e67
 
   vscode-adapter:
     name: VS Code adapter / Ubuntu
@@ -159,12 +159,12 @@ jobs:
       # matrix above, so it must establish its own toolchain before the harness
       # builds both the base revision and the pull-request candidate.
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/rust-toolchain@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           toolchain: stable
 
       - name: Install pinned tmux
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           matrix-name: Ubuntu
           profiles: tmux-pinned
@@ -203,12 +203,12 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/rust-toolchain@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           toolchain: stable
 
       - name: Install pinned tmux
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           matrix-name: macOS
           profiles: tmux-pinned
@@ -285,12 +285,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        uses: cgraf78/actions/.github/actions/rust-toolchain@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/rust-toolchain@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
       - name: Install pinned tmux and WezTerm
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@9155d2ac34ff350ae3339ed58c26f89e0d05540e
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@357732c728cd8a8a4d991259db5a394f15bf5e67
         with:
           matrix-name: ${{ matrix.name }}
           profiles: tmux-pinned,wezterm-pinned
