@@ -19,6 +19,8 @@ jobs:
   rust:
     uses: cgraf78/actions/.github/workflows/rust-ci.yml@9155d2ac34ff350ae3339ed58c26f89e0d05540e
     with:
+      # The pull request already ran macOS on the files that a merge pushes.
+      macos-on-main: when-changed
       matrix-set: full
       msrv-toolchain: "1.88"
       profiles: base,shellcheck,zsh,lua,neovim,tmux-pinned,python,openssh-netcat-lsof
