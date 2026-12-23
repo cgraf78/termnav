@@ -560,13 +560,26 @@ TERMNAV_TEST_EFFECTIVE_CONFIG=$'requesttty auto\nsessiontype default\nsetenv OTH
 _assert_contains "ssh relay: unrelated environment values cannot supply the directory" \
   '<RemoteForward=/tmp/termnav-relay-' "$(cat "$ssh_log")"
 
-for effective_config in 'sessiontype none' 'sessiontype subsystem' $'sessiontype default\nrequesttty no'; do
+for effective_config in 'sessiontype none' 'sessiontype subsystem' $'sessiontype default\nrequesttty no' \
+  $'sessiontype default\nrequesttty false' \
+  $'sessiontype default\nrequesttty auto\nforkafterauthentication yes'; do
   ln -sfn ssh-real "$fake_bin/ssh"
   ssh_log="$tmp/config-mode-${RANDOM}.log"
   TERMNAV_TEST_EFFECTIVE_CONFIG="$effective_config" \
     TERMNAV_TEST_SSH_LOG="$ssh_log" \
     "$relay_ssh" -t configured.example
   _assert_not_contains "ssh relay: configured noninteractive mode is never enhanced" \
+    "RemoteForward=" "$(cat "$ssh_log")"
+done
+
+# OpenSSH reads options after the host too, and `ssh -G` does not report -O.
+for control_request in '-O check' '-vO check' '-O exit' -G -N; do
+  ssh_log="$tmp/control-after-host-${RANDOM}.log"
+  # shellcheck disable=SC2086 # The option and its value are separate words.
+  TERMNAV_TEST_EFFECTIVE_CONFIG=$'requesttty true\nsessiontype default' \
+    TERMNAV_TEST_SSH_LOG="$ssh_log" \
+    "$relay_ssh" -t control.example $control_request
+  _assert_not_contains "ssh relay: $control_request after the host is never enhanced" \
     "RemoteForward=" "$(cat "$ssh_log")"
 done
 
