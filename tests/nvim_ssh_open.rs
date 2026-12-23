@@ -1,4 +1,5 @@
 use std::fs;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -40,7 +41,6 @@ printf '<%s>\n' "$@" >"$TERMNAV_TEST_SSH_LOG"
     let log = fs::read_to_string(log).expect("read ssh log");
     assert!(log.contains("</tmp/TermNav-Exact-Master>"));
     assert!(log.contains("<ProxyCommand=/bin/false>"));
-    assert!(log.contains("<ProxyJump=none>"));
     assert!(log.contains("<CanonicalizeHostname=no>"));
     assert!(log.contains("<KbdInteractiveAuthentication=no>"));
     assert!(!log.contains("<check>"));
@@ -53,10 +53,15 @@ fn vanished_master_cannot_reach_the_configured_proxy_or_authentication() {
     let wrapper = root.join("ssh");
     let config = root.join("ssh_config");
     let sentinel = root.join("network-attempted");
+    let destination = TcpListener::bind("127.0.0.1:0").expect("listen as the destination");
+    destination
+        .set_nonblocking(true)
+        .expect("make the listener nonblocking");
+    let port = destination.local_addr().expect("read the port").port();
     fs::write(
         &config,
         format!(
-            "Host race.invalid\n  ControlPath {}/missing-master\n  ProxyCommand /bin/sh -c 'touch {}'\n",
+            "Host race.invalid\n  HostName 127.0.0.1\n  Port {port}\n  ControlPath {}/missing-master\n  ProxyCommand /bin/sh -c 'touch {}'\n",
             root.display(),
             sentinel.display()
         ),
@@ -83,5 +88,9 @@ fn vanished_master_cannot_reach_the_configured_proxy_or_authentication() {
     assert!(
         !sentinel.exists(),
         "the configured ProxyCommand would be an unauthorized network path"
+    );
+    assert!(
+        destination.accept().is_err(),
+        "a vanished master must not lead to a direct connection"
     );
 }

@@ -306,6 +306,10 @@ exit "${TERMNAV_TEST_SSH_RC:-0}"
 EOF
 chmod +x "$fake_bin/ssh-real"
 ln -s ssh-real "$fake_bin/ssh"
+# The real client for the lifecycle tests: not the stub below, and not an
+# installed Termnav shim, which would only find that stub again.
+TERMNAV_TEST_REAL_SSH=$(type -ap ssh | grep -v '/share/termnav/shims/' | head -n 1 || true)
+export TERMNAV_TEST_REAL_SSH
 PATH="$fake_bin:$PATH"
 export PATH
 
