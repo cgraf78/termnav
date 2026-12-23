@@ -366,16 +366,26 @@ printf '%s\n' "${0##*/}" >>"$TERMNAV_ENCODER_LOG"
 EOF
   chmod +x "$encoder_mock/$encoder"
 done
-: >"$encoder_log"
-TERMNAV_ENCODER_LOG="$encoder_log" \
-  PATH="$encoder_mock:$PATH" \
-  SHELL_VARS="$shell_vars" \
-  bash --noprofile --norc -c '
-    source "$SHELL_VARS"
-    termnav_wezterm_base64 ""
-  ' >/dev/null
-_assert_eq "shell wezterm vars: empty values skip encoder subprocesses" \
-  "" "$(cat "$encoder_log")"
+expected_constants="|$(printf true | base64)|$(printf false | base64)"
+for test_shell in "bash --noprofile --norc" "zsh -f"; do
+  : >"$encoder_log"
+  # shellcheck disable=SC2016,SC2086 # The child expands; its options split here.
+  constants=$(TERMNAV_ENCODER_LOG="$encoder_log" \
+    PATH="$encoder_mock:$PATH" \
+    SHELL_VARS="$shell_vars" \
+    $test_shell -c '
+      source "$SHELL_VARS"
+      termnav_wezterm_base64 ""
+      printf "|"
+      termnav_wezterm_base64 true
+      printf "|"
+      termnav_wezterm_base64 false
+    ')
+  _assert_eq "shell wezterm vars: ${test_shell%% *} encodes constants correctly" \
+    "$expected_constants" "$constants"
+  _assert_eq "shell wezterm vars: ${test_shell%% *} constants skip encoder subprocesses" \
+    "" "$(cat "$encoder_log")"
+done
 
 shell_integration="$TERMNAV_ROOT/share/termnav/shell.sh"
 for test_shell in bash zsh; do
