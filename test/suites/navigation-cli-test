@@ -85,9 +85,14 @@ fixture_shell=$(type -P sh)
 parent_client_launcher=""
 nav_client_launcher=""
 shared_client_launcher=""
+window_relay_pid=""
+parent_server_pid=""
 nav_client_log=$(_tmpdir)/nav-client.log
 shared_client_log=$(_tmpdir)/shared-client.log
 cleanup_navigation_cli_test() {
+  # A stopped server would outlive the suite.
+  [[ -z "$parent_server_pid" ]] || kill -CONT "$parent_server_pid" 2>/dev/null || true
+  [[ -z "$window_relay_pid" ]] || kill "$window_relay_pid" 2>/dev/null || true
   if [[ -n "$parent_client_launcher" ]]; then
     kill "$parent_client_launcher" 2>/dev/null || true
     wait "$parent_client_launcher" 2>/dev/null || true
@@ -482,20 +487,62 @@ fi
 _assert_eq "navigation CLI: both clients return to the containing pane" \
   2 "$visible_client_count"
 SHELL="$fixture_shell" tmux -S "$child_socket_path" -f /dev/null new-session -d -s child
+read_child_client() {
+  local child_client=""
+  for _attempt in $(seq 1 200); do
+    child_client=$(tmux -S "$child_socket_path" list-clients \
+      -F '#{client_pid} #{client_tty} #{client_created} #{session_id} #{pane_id}' \
+      2>/dev/null || true)
+    [[ -n "$child_client" ]] && break
+    sleep 0.02
+  done
+  read -r parent_client_pid parent_client_tty parent_client_created child_session \
+    child_pane <<<"$child_client"
+}
+
+# A terminal window started from the left pane: its client inherits that pane's
+# identity but runs on a terminal of its own.
+# It also inherits the pane's relay, which leads away from its own window.
+window_relay="$_TEST_TMP_ROOT/window.sock"
+window_relay_log="$_TEST_TMP_ROOT/window-relay.log"
+: >"$window_relay_log"
+"$python_bin" "$TERMNAV_TEST_DIR/support/relay-server.py" \
+  --socket "$window_relay" --log "$window_relay_log" &
+window_relay_pid=$!
+_wait_for_unix_listener "$window_relay"
 TERM=xterm-256color TMUX="$socket_path,1,0" TMUX_PANE="$left_pane" \
+  TERMNAV_PARENT_RELAY="$window_relay" \
   "$python_bin" "$TERMNAV_TEST_DIR/support/tmux-client.py" \
   -S "$child_socket_path" attach-session -t child >/dev/null 2>&1 &
 parent_client_launcher=$!
-child_client=""
+read_child_client
+set +e
+"$navigate" --parent pane-select right \
+  --client-pid "$parent_client_pid" --client-tty "$parent_client_tty" \
+  --client-created "$parent_client_created" \
+  --client-termtype xterm-256color --source-socket "$child_socket_path" \
+  --source-pane "$child_pane" --source-session "$child_session"
+separate_window_rc=$?
+set -e
+_assert_exit "navigation CLI: a key at the edge of a separate window is consumed" \
+  0 "$separate_window_rc"
+_assert_eq "navigation CLI: a separate window ignores the relay it inherited" \
+  "" "$(cat "$window_relay_log")"
+_assert_eq "navigation CLI: a separate window leaves the tmux that started it alone" \
+  "$left_pane" \
+  "$(tmux -S "$socket_path" display-message -p -t nav:panes '#{pane_id}')"
+kill "$parent_client_launcher" 2>/dev/null || true
+wait "$parent_client_launcher" 2>/dev/null || true
+parent_client_launcher=""
 for _attempt in $(seq 1 200); do
-  child_client=$(tmux -S "$child_socket_path" list-clients \
-    -F '#{client_pid} #{client_tty} #{client_created} #{session_id} #{pane_id}' \
-    2>/dev/null || true)
-  [[ -n "$child_client" ]] && break
+  [[ -z $(tmux -S "$child_socket_path" list-clients) ]] && break
   sleep 0.02
 done
-read -r parent_client_pid parent_client_tty parent_client_created child_session \
-  child_pane <<<"$child_client"
+
+# A nested tmux runs on the terminal of the pane itself.
+tmux -S "$socket_path" respawn-pane -k -t "$left_pane" \
+  "exec env TERM=xterm-256color TERMNAV_PARENT_RELAY='$window_relay' tmux -S '$child_socket_path' attach-session -t child"
+read_child_client
 _assert_eq "navigation CLI: the nested server socket stays in the fixture root" \
   "$child_socket_path" "$(tmux -S "$child_socket_path" display-message -p -t child '#{socket_path}')"
 _assert_eq "navigation CLI: nested panes start with the fixture shell" \
@@ -534,8 +581,26 @@ _assert_eq "pane move: local nesting swaps the exact neighbor" \
 _assert_eq "pane move: local nesting keeps focus on the moved pane" \
   "$left_pane" \
   "$(tmux -S "$socket_path" display-message -p -t nav:panes '#{pane_id}')"
-kill "$parent_client_launcher" 2>/dev/null || true
-wait "$parent_client_launcher" 2>/dev/null || true
-parent_client_launcher=""
+
+# A parent that is too busy to answer still hosts the client, so the key must
+# not go on to the relay as if there were none.
+parent_server_pid=$(tmux -S "$socket_path" display-message -p '#{pid}')
+kill -STOP "$parent_server_pid"
+set +e
+"$navigate" --parent pane-select left \
+  --client-pid "$parent_client_pid" --client-tty "$parent_client_tty" \
+  --client-created "$parent_client_created" \
+  --client-termtype xterm-256color --source-socket "$child_socket_path" \
+  --source-pane "$child_pane" --source-session "$child_session"
+busy_parent_rc=$?
+set -e
+kill -CONT "$parent_server_pid"
+parent_server_pid=""
+_assert_exit "navigation CLI: a busy local parent is an error" 1 "$busy_parent_rc"
+_assert_eq "navigation CLI: a key never skips a busy local parent" \
+  "" "$(cat "$window_relay_log")"
+kill "$window_relay_pid" 2>/dev/null || true
+wait "$window_relay_pid" 2>/dev/null || true
+window_relay_pid=""
 
 _test_summary

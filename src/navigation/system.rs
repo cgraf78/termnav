@@ -30,6 +30,9 @@ const TMUX_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct SystemBackend {
     environment: HashMap<String, String>,
     terminal: Option<String>,
+    /// The client that inherited its environment from a pane that does not
+    /// host it, so that its relay variable is not its own either.
+    unhosted_client: Option<u32>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -96,6 +99,7 @@ impl SystemBackend {
         Self {
             environment,
             terminal: None,
+            unhosted_client: None,
         }
     }
 
@@ -760,14 +764,42 @@ impl Backend for SystemBackend {
 
     fn parent_scope(&mut self, client: &Client) -> Option<Scope> {
         let (socket, pane) = process_tmux_parent(client.pid)?;
-        Some(Scope {
+        let scope = Scope {
             socket,
             pane,
             session: None,
-        })
+        };
+        // A terminal window or editor started from a tmux pane keeps that pane
+        // in the ancestry of everything it runs, but shows its clients in a
+        // window of its own. Only the pane that owns the client's tty hosts it.
+        let output = self.tmux(
+            &scope,
+            &[
+                "display-message".to_owned(),
+                "-p".to_owned(),
+                "-t".to_owned(),
+                scope.pane.clone(),
+                "#{pane_tty}".to_owned(),
+            ],
+        );
+        let Some(output) = output else {
+            // A server too busy to answer may well host the client. Let the
+            // next step fail on it, rather than route the key past it.
+            return Some(scope);
+        };
+        if output.status.success()
+            && String::from_utf8_lossy(&output.stdout).trim_end() == client.tty
+        {
+            return Some(scope);
+        }
+        self.unhosted_client = Some(client.pid);
+        None
     }
 
     fn relay(&mut self, client: &Client, action: Action, direction: Direction) -> Outcome {
+        if self.unhosted_client == Some(client.pid) {
+            return Outcome::Declined;
+        }
         let Some(path) = process::environment(client.pid, "TERMNAV_PARENT_RELAY") else {
             return Outcome::Declined;
         };
