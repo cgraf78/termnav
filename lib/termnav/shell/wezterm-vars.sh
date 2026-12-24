@@ -14,10 +14,14 @@ _termnav_wezterm_tmux_publish_observation_known=0
 _termnav_wezterm_tmux_publish_observation_nested=""
 
 termnav_wezterm_base64() {
-  # Empty values are common when clearing user vars. Their base64 encoding is
-  # also empty, so avoid two subprocesses on this prompt-time path.
-  [[ -n "$1" ]] || return 0
-  printf '%s' "$1" | base64 | tr -d '\n'
+  # Every prompt publishes these constants: flags, and the empty value that
+  # clears one. Known results save the encoder's subprocesses each time.
+  case "$1" in
+    '') ;;
+    true) printf '%s' dHJ1ZQ== ;;
+    false) printf '%s' ZmFsc2U= ;;
+    *) printf '%s' "$1" | base64 | tr -d '\n' ;;
+  esac
 }
 
 termnav_wezterm_tmux_client_is_nested() {
@@ -81,7 +85,7 @@ termnav_wezterm_user_var_sequence() {
   local encoded nested_status raw sequence
 
   encoded=$(termnav_wezterm_base64 "$value")
-  raw=$(printf '\033]1337;SetUserVar=%s=%s\007' "$name" "$encoded")
+  raw=$'\033]1337;SetUserVar='"$name=$encoded"$'\007'
 
   case "$mode" in
     raw)
