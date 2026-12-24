@@ -112,6 +112,11 @@ pub fn remote_nvim_command(arguments: &[&str]) -> String {
     command
 }
 
+/// Options that let `ssh` use a running master and nothing else.
+///
+/// `ProxyJump=none` must not come before `ProxyCommand`: OpenSSH keeps only the
+/// first of the two, so a vanished master would lead to a direct connection.
+/// `ProxyCommand` alone also overrides a configured `ProxyJump`.
 fn mux_only_options(control_path: &str) -> Vec<OsString> {
     [
         "-S",
@@ -120,8 +125,6 @@ fn mux_only_options(control_path: &str) -> Vec<OsString> {
         "ControlMaster=no",
         "-o",
         "CanonicalizeHostname=no",
-        "-o",
-        "ProxyJump=none",
         "-o",
         "ProxyCommand=/bin/false",
         "-o",

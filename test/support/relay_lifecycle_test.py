@@ -7,8 +7,10 @@ import os
 import pathlib
 import pty
 import select
+import shutil
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -18,6 +20,9 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RELAY = pathlib.Path(os.environ.get("TERMNAV_TEST_BINARY", ROOT / "target" / "release" / "termnav"))
+# relay-test puts its own `ssh` stub on PATH and names the real client here.
+# Empty means that this host has none, so do not find the stub instead.
+REAL_SSH = os.environ.get("TERMNAV_TEST_REAL_SSH", shutil.which("ssh"))
 
 
 def fixture_env() -> dict[str, str]:
@@ -713,6 +718,112 @@ while [[ ! -e "$TERMNAV_TEST_RELEASE_DIR/$$" ]]; do sleep 0.01; done
             lambda: f"CANCEL|{second_row[3]}" in log.read_text(encoding="utf-8"),
             "second exact forward cancellation",
         )
+
+    def finish_shared_session(self, serve, destination: str) -> str:
+        """End one session with the real client and a fake master.
+
+        `serve` handles the control connection. Returns the session's forward.
+        """
+
+        control = self.root / "control"
+        log = self.root / "session.log"
+        self.fake_ssh.write_text(
+            """#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == -G ]]; then
+  printf '%s\\n' 'requesttty auto' 'sessiontype default' \\
+    "controlpath $TERMNAV_TEST_CONTROL"
+  exit 0
+fi
+for argument in "$@"; do
+  [[ $argument != cancel ]] || exec "$TERMNAV_TEST_REAL_SSH" "$@"
+done
+printf '%s\\n' "$@" >"$TERMNAV_TEST_SESSION_LOG"
+""",
+            encoding="utf-8",
+        )
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(control))
+        listener.listen(1)
+        listener.settimeout(5)
+
+        def serve_master() -> None:
+            connection, _address = listener.accept()
+            with connection:
+                connection.settimeout(5)
+                serve(connection)
+
+        master = threading.Thread(target=serve_master, daemon=True)
+        master.start()
+        environment = fixture_env()
+        environment.update(
+            {
+                "PATH": f"{self.root}:{environment.get('PATH', '')}",
+                "TERMNAV_TEST_CONTROL": str(control),
+                "TERMNAV_TEST_REAL_SSH": REAL_SSH,
+                "TERMNAV_TEST_SESSION_LOG": str(log),
+                "XDG_RUNTIME_DIR": str(self.runtime),
+            }
+        )
+        subprocess.run(
+            [str(RELAY), "ssh", "-t", destination],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=15,
+        )
+        master.join(timeout=5)
+        self.assertFalse(master.is_alive(), "the client never closed its control connection")
+        return next(
+            line.removeprefix("RemoteForward=")
+            for line in log.read_text(encoding="utf-8").splitlines()
+            if line.startswith("RemoteForward=")
+        )
+
+    @unittest.skipUnless(REAL_SSH, "requires an OpenSSH client")
+    def test_cancel_reaches_the_shared_master(self) -> None:
+        """The real OpenSSH client must ask the master to close the forward.
+
+        A stub cannot show this: OpenSSH also exits 0 when its other options
+        leave it nothing to cancel.
+        """
+
+        close_forward = 0x10000007  # MUX_C_CLOSE_FWD in OpenSSH's PROTOCOL.mux
+        requests: list[tuple[int, bytes]] = []
+
+        def serve(connection: socket.socket) -> None:
+            with connection.makefile("rwb") as stream:
+
+                def send(*fields: int) -> None:
+                    body = struct.pack(f">{len(fields)}I", *fields)
+                    stream.write(struct.pack(">I", len(body)) + body)
+                    stream.flush()
+
+                send(1, 4)  # hello, protocol version 4
+                while header := stream.read(4):
+                    body = stream.read(struct.unpack(">I", header)[0])
+                    kind = struct.unpack(">I", body[:4])[0]
+                    if kind == 1:
+                        continue
+                    requests.append((kind, body))
+                    send(0x80000001, struct.unpack(">I", body[4:8])[0])  # ok
+
+        forward = self.finish_shared_session(serve, "shared.example.invalid")
+        self.assertEqual([kind for kind, _body in requests], [close_forward])
+        for path in forward.split(":"):
+            self.assertIn(path.encode(), requests[0][1])
+
+    @unittest.skipUnless(REAL_SSH, "requires an OpenSSH client")
+    def test_cancel_through_a_dying_master_stays_off_the_network(self) -> None:
+        """OpenSSH falls back to a new connection when a master hangs up."""
+
+        with socket.create_server(("127.0.0.1", 0)) as destination:
+            destination.setblocking(False)
+            port = destination.getsockname()[1]
+            self.finish_shared_session(lambda _connection: None, f"ssh://127.0.0.1:{port}")
+            with self.assertRaises(BlockingIOError):
+                destination.accept()
 
     def test_owned_server_sigterm_does_not_require_owner_eof(self) -> None:
         """Explicit shutdown must wake independently from the ownership pipe."""

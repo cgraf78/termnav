@@ -28,6 +28,7 @@ const SOCKET_WAIT: Duration = Duration::from_secs(1);
 const CHILD_POLL: Duration = Duration::from_millis(10);
 const SIGNAL_GRACE: Duration = Duration::from_millis(75);
 const SIGNAL_KILL_GRACE: Duration = Duration::from_secs(1);
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(3);
 const SSH_SHIM_ACTIVE_ENV: &str = "TERMNAV_SSH_SHIM_ACTIVE";
 const SSH_SHIM_DIR_ENV: &str = "TERMNAV_SSH_SHIM_DIR";
 const SSH_SHIM_MARKER: &[u8] = b"# termnav-ssh-shim-v1";
@@ -466,9 +467,18 @@ fn cancel_forward(
     // `-O cancel` is a local mux control request, but defensive command-line
     // overrides make the safety property structural: if the exact socket has
     // vanished, OpenSSH runs `/bin/false` instead of consulting a configured
-    // proxy, DNS, network socket, or authentication provider.
-    let _ = ssh_command(binary)
+    // proxy, DNS, network socket, or authentication provider. Do not add
+    // `ProxyJump=none` before it: OpenSSH keeps only the first of the two.
+    //
+    // Skip the user's configuration instead of setting ClearAllForwardings:
+    // that option also drops the forward named by `-R`, so OpenSSH sends no
+    // request and still exits 0. Without either one, every forward configured
+    // for the host would be cancelled along with this session's own.
+    let mut command = ssh_command(binary);
+    command
         .args([
+            OsStr::new("-F"),
+            OsStr::new("/dev/null"),
             OsStr::new("-S"),
             OsStr::new(control_path),
             OsStr::new("-o"),
@@ -476,11 +486,7 @@ fn cancel_forward(
             OsStr::new("-o"),
             OsStr::new("CanonicalizeHostname=no"),
             OsStr::new("-o"),
-            OsStr::new("ProxyJump=none"),
-            OsStr::new("-o"),
             OsStr::new("ProxyCommand=/bin/false"),
-            OsStr::new("-o"),
-            OsStr::new("ClearAllForwardings=yes"),
             OsStr::new("-o"),
             OsStr::new("BatchMode=yes"),
             OsStr::new("-O"),
@@ -491,8 +497,9 @@ fn cancel_forward(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    // A hung master must not keep the user from their shell.
+    let _ = process::status_timeout(&mut command, CANCEL_TIMEOUT);
 }
 
 fn wait_for_socket(
