@@ -497,7 +497,6 @@ class RelayFocusTest(unittest.TestCase):
         parent: pathlib.Path | None = None,
         owns_tmux: bool = False,
         extra_environment: dict[str, str] | None = None,
-        navigation_log: pathlib.Path | None = None,
         owner_fd: int | None = None,
     ) -> subprocess.Popen[bytes]:
         environment = os.environ.copy()
@@ -514,15 +513,6 @@ class RelayFocusTest(unittest.TestCase):
         command = [str(self.relay), "serve", "--socket", str(path)]
         if owner_fd is not None:
             command.extend(("--owner-fd", str(owner_fd)))
-        if navigation_log is not None:
-            command = [
-                sys.executable,
-                str(pathlib.Path(__file__).resolve().with_name("relay-server.py")),
-                "--socket",
-                str(path),
-                "--log",
-                str(navigation_log),
-            ]
         process = subprocess.Popen(
             command,
             pass_fds=() if owner_fd is None else (owner_fd,),
@@ -721,37 +711,69 @@ class RelayFocusTest(unittest.TestCase):
         self.assertEqual(token, self.pane_claim_owner())
 
     def test_focus_heartbeat_does_not_block_navigation_admission(self) -> None:
-        mock_bin = self.root / "mock-bin"
-        mock_bin.mkdir()
-        fake_tmux = mock_bin / "tmux"
-        fake_tmux.write_text(
-            "#!/usr/bin/env bash\nsleep 0.35\nexit 0\n",
-            encoding="utf-8",
-        )
-        fake_tmux.chmod(0o755)
+        # The relay itself gives up on a heartbeat after a second. A key that a
+        # busy machine delays for that long shows nothing, so try again. If the
+        # relay queued the two, the heartbeat could never succeed.
+        for _attempt in range(5):
+            if self.key_overtakes_heartbeat():
+                return
+        self.fail("navigation waited for the heartbeat")
+
+    def key_overtakes_heartbeat(self) -> bool:
+        """Send a key while the parent holds a heartbeat until the key arrives."""
+
+        parent_socket = self.root / "slow-parent.sock"
         relay_socket = self.root / "concurrent-relay.sock"
-        log = self.root / "navigation.log"
-        self.start_relay(
-            relay_socket,
-            owns_tmux=True,
-            extra_environment={
-                "PATH": f"{mock_bin}:{os.environ['PATH']}",
-            },
-            navigation_log=log,
-        )
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(parent_socket))
+        listener.listen()
+        listener.settimeout(10)
+        focus_arrived = threading.Event()
+        navigation_arrived = threading.Event()
+        overtaken: list[bool] = []
+
+        def answer(connection: socket.socket) -> None:
+            with connection, connection.makefile("rwb") as stream:
+                request = json.loads(stream.readline())
+                if request["op"] == "focus":
+                    # Hold the heartbeat until the later key has come through.
+                    if request["state"] == "claim":
+                        focus_arrived.set()
+                        overtaken.append(navigation_arrived.wait(timeout=3))
+                    result = {"claim": "claimed", "release": "released"}[request["state"]]
+                else:
+                    navigation_arrived.set()
+                    result = "armed"
+                stream.write(json.dumps({"v": 2, "result": result}).encode() + b"\n")
+
+        def serve_parent() -> None:
+            while True:
+                try:
+                    connection, _address = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=answer, args=(connection,), daemon=True).start()
+
+        threading.Thread(target=serve_parent, daemon=True).start()
+        relay = self.start_relay(relay_socket, parent=parent_socket)
         focus_reply: list[dict[str, object]] = []
-        request = {
-            "v": 2,
-            "op": "focus",
-            "state": "claim",
-            "token": "666666666666666666666666",
-            "lease_ms": 500,
-        }
-        thread = threading.Thread(
-            target=lambda: focus_reply.append(send_message(relay_socket, request))
+        heartbeat = threading.Thread(
+            target=lambda: focus_reply.append(
+                send_message(
+                    relay_socket,
+                    {
+                        "v": 2,
+                        "op": "focus",
+                        "state": "claim",
+                        "token": "666666666666666666666666",
+                        "lease_ms": 500,
+                    },
+                )
+            )
         )
-        thread.start()
-        time.sleep(0.1)
+        heartbeat.start()
+        self.assertTrue(focus_arrived.wait(timeout=5), "the heartbeat never reached the parent")
         navigation = send_message(
             relay_socket,
             {
@@ -762,9 +784,13 @@ class RelayFocusTest(unittest.TestCase):
                 "nonce": "abcdefabcdef",
             },
         )
-        thread.join(timeout=3)
+        heartbeat.join(timeout=5)
+        relay.terminate()
+        relay.wait(timeout=5)
+        listener.close()
+        parent_socket.unlink()
         self.assertEqual("armed", navigation.get("result"))
-        self.assertTrue(focus_reply)
+        return overtaken == [True] and focus_reply == [{"v": 2, "result": "claimed"}]
 
     def test_invalid_focus_messages_fail_without_mutating_tmux(self) -> None:
         relay_socket = self.root / "invalid-relay.sock"
