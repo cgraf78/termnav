@@ -825,6 +825,48 @@ printf '%s\\n' "$@" >"$TERMNAV_TEST_SESSION_LOG"
             with self.assertRaises(BlockingIOError):
                 destination.accept()
 
+    def test_suspending_ssh_suspends_the_wrapper(self) -> None:
+        """OpenSSH's `~^Z` stops only itself, but the shell waits for Termnav."""
+
+        self.fake_ssh.write_text(
+            """#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == -G ]]; then
+  printf '%s\\n' 'requesttty auto' 'sessiontype default'
+  exit 0
+fi
+kill -TSTP "$$"
+exit 7
+""",
+            encoding="utf-8",
+        )
+        environment = fixture_env()
+        environment.update(
+            {
+                "PATH": f"{self.root}:{environment.get('PATH', '')}",
+                "XDG_RUNTIME_DIR": str(self.runtime),
+            }
+        )
+        # Like a shell, run the job in its own process group of this session.
+        wrapper = subprocess.Popen(
+            [str(RELAY), "ssh", "-t", "suspend.example.invalid"],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            preexec_fn=os.setpgrp,
+        )
+        self.children.append(wrapper)
+        self.addCleanup(lambda: wrapper.poll() is None and os.killpg(wrapper.pid, signal.SIGKILL))
+
+        def stopped() -> bool:
+            pid, status = os.waitpid(wrapper.pid, os.WNOHANG | os.WUNTRACED)
+            if pid and not os.WIFSTOPPED(status):
+                raise AssertionError(f"the wrapper ended instead: {status}")
+            return pid == wrapper.pid
+
+        wait_for(stopped, "the wrapper to stop with ssh", timeout=5)
+        os.killpg(wrapper.pid, signal.SIGCONT)
+        self.assertEqual(wrapper.wait(timeout=5), 7)
+
     def test_owned_server_sigterm_does_not_require_owner_eof(self) -> None:
         """Explicit shutdown must wake independently from the ownership pipe."""
 

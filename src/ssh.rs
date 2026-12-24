@@ -509,11 +509,45 @@ fn wait_for_socket(
     ready.recv_timeout(SOCKET_WAIT).is_ok() && !server_thread.is_finished()
 }
 
+/// Report whether the child has stopped since the last call.
+///
+/// Asking only for stops leaves an exit for `Child` to reap.
+fn stopped(child: &Child) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &raw mut info,
+            libc::WSTOPPED | libc::WNOHANG,
+        )
+    };
+    result == 0 && info.si_signo == libc::SIGCHLD
+}
+
+/// Suspend with SSH, so that the shell notices and takes the terminal back.
+///
+/// The `~^Z` escape stops only the SSH process. The shell started Termnav and
+/// would wait for it without a prompt. `fg` continues both, as they share a
+/// process group. The kernel ignores the stop when no shell could undo it, and
+/// then SSH must not stay stopped either.
+fn suspend_with(child: &Child) {
+    unsafe {
+        // To this thread, so that the stop has begun before the next line. A
+        // signal to the whole process could reach the relay thread instead.
+        libc::raise(libc::SIGTSTP);
+        libc::kill(child.id() as i32, libc::SIGCONT);
+    }
+}
+
 fn wait_for_ssh(child: &mut Child) -> io::Result<ExitStatus> {
     let mut kill_deadline = None;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
+        }
+        if stopped(child) {
+            suspend_with(child);
         }
         if let Some(deadline) = kill_deadline
             && Instant::now() >= deadline
