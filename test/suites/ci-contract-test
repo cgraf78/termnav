@@ -284,7 +284,9 @@ python3 - "$performance_harness" <<'PY'
 import runpy
 import sys
 
-percentile = runpy.run_path(sys.argv[1])["percentile"]
+harness = runpy.run_path(sys.argv[1])
+percentile = harness["percentile"]
+tail_ceiling = harness["tail_ceiling"]
 # Two slow observations dominate a 20-sample nearest-rank p95, but they
 # should not trip the 50-sample ceiling. A third slow sample still must fail.
 isolated_tail = [23] * 18 + [68, 72]
@@ -294,13 +296,27 @@ if percentile(isolated_tail + [23] * 30, 0.95) > 60:
     raise SystemExit("ci-contract-test: a short delay tripped the shared sample budget")
 if percentile([23] * 47 + [68] * 3, 0.95) <= 60:
     raise SystemExit("ci-contract-test: the shared sample budget missed a sustained slow tail")
+# An ordinary machine keeps the limit, however fast its baseline is.
+for baseline in (20, 60, 66):
+    if tail_ceiling(100, baseline) != 100:
+        raise SystemExit("ci-contract-test: an ordinary baseline moved the tail ceiling")
+# Two runs of one unchanged binary on a slow hosted runner.
+for baseline, candidate in ((76.6, 103.3), (109.2, 122.3)):
+    if candidate > tail_ceiling(100, baseline):
+        raise SystemExit("ci-contract-test: a slow runner failed an unchanged route")
+# Neither a slow runner nor a few stalls in the baseline may hide a sluggish
+# route.
+for baseline in (109.2, 200, 1000):
+    if tail_ceiling(100, baseline) > 150:
+        raise SystemExit("ci-contract-test: a slow baseline hid a sluggish route")
 PY
 
 for contract in \
   '"baseline_median_ms": tmux_before_median' \
   '"candidate_median_ms": tmux_after_median' \
   'if tmux_after_median > 75:' \
-  'if tmux_after_p95 > 100:' \
+  'if tmux_after_p95 > tail_ceiling(100, tmux_before_p95):' \
+  'if boundary_after_p95 > tail_ceiling(100, boundary_before_p95):' \
   'if tmux_after_median > tmux_before_median * 1.20 + 5:' \
   'navigation tmux route did not select'; do
   [[ "$performance_content" == *"$contract"* ]] ||

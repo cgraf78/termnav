@@ -26,6 +26,18 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[max(0, math.ceil(len(ordered) * fraction) - 1)]
 
 
+def tail_ceiling(limit: float, baseline_p95: float) -> float:
+    """Return the p95 ceiling for a route on the machine that runs the benchmark.
+
+    `limit` is the latency a user may feel on an ordinary machine. A hosted
+    runner can be so slow for a while that an unchanged route misses it. The
+    baseline's p95 shows that, so it may loosen the limit, but it never
+    tightens it. The loosening is bounded: a few stalls can inflate the
+    baseline, and each accepted change becomes the next baseline.
+    """
+    return min(limit * 1.5, max(limit, baseline_p95 * 1.5))
+
+
 def invoke(command: list[str], environment: dict[str, str], expected: int) -> float:
     """Run one timed subprocess and reject faster-but-broken results."""
     started = time.perf_counter_ns()
@@ -823,15 +835,15 @@ def main() -> int:
         }
         # The direct local route is the ordinary Ctrl-hjkl path. The median
         # comparison catches sustained regressions against the adjacent
-        # baseline samples, while the absolute p95 protects the latency a user
-        # feels. Do not compare two p95 values from a small process sample: a
+        # baseline samples, while the p95 ceiling protects the latency a user
+        # feels. Do not require one p95 to match another from a small sample: a
         # few unrelated scheduler stalls on a hosted runner can move either
         # tail estimate by tens of milliseconds even when the full distribution
         # and the user-visible ceiling remain healthy.
         if tmux_after_median > 75:
             raise RuntimeError("navigation tmux route: median exceeds 75ms")
-        if tmux_after_p95 > 100:
-            raise RuntimeError("navigation tmux route: p95 exceeds 100ms")
+        if tmux_after_p95 > tail_ceiling(100, tmux_before_p95):
+            raise RuntimeError("navigation tmux route: p95 exceeds 100ms and the slow baseline")
         if tmux_after_median > tmux_before_median * 1.20 + 5:
             raise RuntimeError("navigation tmux route: median regression exceeds budget")
         if (
@@ -865,13 +877,13 @@ def main() -> int:
             "candidate_p95_ms": boundary_after_p95,
         }
         # Apply the same two-part policy at the nested boundary: paired medians
-        # detect sustained overhead, while a strict absolute p95 rejects a
-        # genuinely sluggish interaction without turning scheduler outliers
-        # into a comparison between two unstable tail estimates.
+        # detect sustained overhead, while the p95 ceiling rejects a genuinely
+        # sluggish interaction. Scheduler outliers in the baseline can only
+        # loosen it, and only up to a bound.
         if boundary_after_median > 75:
             raise RuntimeError("tmux boundary route: median exceeds 75ms")
-        if boundary_after_p95 > 100:
-            raise RuntimeError("tmux boundary route: p95 exceeds 100ms")
+        if boundary_after_p95 > tail_ceiling(100, boundary_before_p95):
+            raise RuntimeError("tmux boundary route: p95 exceeds 100ms and the slow baseline")
         if boundary_after_median > boundary_before_median * 1.20 + 5:
             raise RuntimeError("tmux boundary route: median regression exceeds budget")
 
