@@ -954,7 +954,11 @@ Without it the router fails closed; an MCP route is used only when
 
 There is no terminal-specific parent-tmux fallback. Local parents are followed
 through process ancestry and remote parents through the SSH relay; if neither
-route can identify the next scope, navigation is consumed without guessing.
+route can identify the next scope, navigation is consumed without guessing. A
+local parent counts only if its pane owns the client's tty. A client in a
+window of its own, or behind a program with a pty of its own (`script`, sudo,
+Neovim's `:terminal`), has no parent there, and does not use a relay that it
+inherited from that pane.
 
 ## Neovim socket discovery
 
