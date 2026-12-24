@@ -28,6 +28,7 @@ const SOCKET_WAIT: Duration = Duration::from_secs(1);
 const CHILD_POLL: Duration = Duration::from_millis(10);
 const SIGNAL_GRACE: Duration = Duration::from_millis(75);
 const SIGNAL_KILL_GRACE: Duration = Duration::from_secs(1);
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(3);
 const SSH_SHIM_ACTIVE_ENV: &str = "TERMNAV_SSH_SHIM_ACTIVE";
 const SSH_SHIM_DIR_ENV: &str = "TERMNAV_SSH_SHIM_DIR";
 const SSH_SHIM_MARKER: &[u8] = b"# termnav-ssh-shim-v1";
@@ -41,8 +42,14 @@ pub fn run(arguments: &[OsString]) -> io::Result<i32> {
     let Some(destination) = destination_index(arguments) else {
         return run_plain(&binary, arguments);
     };
+    let Some(command) = command_index(arguments, destination) else {
+        return run_plain(&binary, arguments);
+    };
     let stdin_tty = io::stdin().is_terminal();
-    if control_mode(&arguments[..destination]) || !interactive(arguments, destination, stdin_tty) {
+    if control_mode(&arguments[..destination])
+        || control_mode(&arguments[destination + 1..command])
+        || !interactive(arguments, destination, stdin_tty)
+    {
         return run_plain(&binary, arguments);
     }
 
@@ -57,9 +64,12 @@ pub fn run(arguments: &[OsString]) -> io::Result<i32> {
             .get("remotecommand")
             .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
         || settings
+            .get("forkafterauthentication")
+            .is_some_and(|value| value.eq_ignore_ascii_case("yes"))
+        || settings
             .get("exitonforwardfailure")
             .is_some_and(|value| value.eq_ignore_ascii_case("yes"))
-        || !resolved_tty(&settings, arguments, destination, stdin_tty)
+        || !resolved_tty(&settings, arguments, destination, command, stdin_tty)
     {
         return run_plain(&binary, arguments);
     }
@@ -316,6 +326,7 @@ fn resolved_tty(
     settings: &HashMap<String, String>,
     arguments: &[OsString],
     destination: usize,
+    command: usize,
     stdin_tty: bool,
 ) -> bool {
     let explicit_tty = arguments[..destination]
@@ -325,13 +336,16 @@ fn resolved_tty(
     let request = settings
         .get("requesttty")
         .map_or_else(|| "auto".to_owned(), |value| value.to_ascii_lowercase());
-    if request == "no" {
+    // `ssh -G` prints `yes` as `true` and `no` as `false`. It also folds in
+    // `-t` and `-T`, including those that follow the destination, where
+    // OpenSSH still reads options until the remote command starts.
+    if matches!(request.as_str(), "no" | "false") {
         return false;
     }
-    if explicit_tty || matches!(request.as_str(), "yes" | "force") {
+    if explicit_tty || matches!(request.as_str(), "yes" | "true" | "force") {
         return true;
     }
-    let has_remote_command = destination + 1 < arguments.len();
+    let has_remote_command = command < arguments.len();
     request == "auto" && !has_remote_command && stdin_tty
 }
 
@@ -339,15 +353,14 @@ fn control_mode(arguments: &[OsString]) -> bool {
     arguments
         .iter()
         .filter_map(|value| value.to_str())
-        .any(|value| {
-            matches!(value, "-G" | "-N" | "-T" | "-W" | "-O" | "-f")
-                || value.starts_with("-W")
-                || value.starts_with("-O")
-                || value.strip_prefix('-').is_some_and(|flags| {
-                    !flags.is_empty()
-                        && flags.bytes().all(no_value_flag)
-                        && flags.bytes().any(|flag| b"GNTf".contains(&flag))
-                })
+        .filter_map(|value| value.strip_prefix('-'))
+        .any(|flags| {
+            // Flags can be clustered, as in `-vO check`, up to the first one
+            // that takes the rest of the word as its value.
+            flags
+                .bytes()
+                .find(|flag| b"GNTfOW".contains(flag) || !no_value_flag(*flag))
+                .is_some_and(|flag| b"GNTfOW".contains(&flag))
         })
 }
 
@@ -364,6 +377,31 @@ fn destination_index(arguments: &[OsString]) -> Option<usize> {
         index += option_width(value)?;
     }
     None
+}
+
+/// Find the first word of the remote command, or the end if there is none.
+///
+/// OpenSSH still reads options after the destination, up to the first word
+/// that is not one, unless `--` came before the destination. `None` means an option this version does not know.
+fn command_index(arguments: &[OsString], destination: usize) -> Option<usize> {
+    let mut index = destination + 1;
+    if destination > 0 && arguments[destination - 1] == OsStr::new("--") {
+        return Some(index);
+    }
+    while index < arguments.len() {
+        // A command that is not UTF-8 is not an option.
+        let Some(value) = arguments[index].to_str() else {
+            return Some(index);
+        };
+        if value == "--" {
+            return Some(index + 1);
+        }
+        if !value.starts_with('-') || value == "-" {
+            return Some(index);
+        }
+        index += option_width(value)?;
+    }
+    Some(arguments.len())
 }
 
 fn option_width(value: &str) -> Option<usize> {
@@ -429,9 +467,18 @@ fn cancel_forward(
     // `-O cancel` is a local mux control request, but defensive command-line
     // overrides make the safety property structural: if the exact socket has
     // vanished, OpenSSH runs `/bin/false` instead of consulting a configured
-    // proxy, DNS, network socket, or authentication provider.
-    let _ = ssh_command(binary)
+    // proxy, DNS, network socket, or authentication provider. Do not add
+    // `ProxyJump=none` before it: OpenSSH keeps only the first of the two.
+    //
+    // Skip the user's configuration instead of setting ClearAllForwardings:
+    // that option also drops the forward named by `-R`, so OpenSSH sends no
+    // request and still exits 0. Without either one, every forward configured
+    // for the host would be cancelled along with this session's own.
+    let mut command = ssh_command(binary);
+    command
         .args([
+            OsStr::new("-F"),
+            OsStr::new("/dev/null"),
             OsStr::new("-S"),
             OsStr::new(control_path),
             OsStr::new("-o"),
@@ -439,11 +486,7 @@ fn cancel_forward(
             OsStr::new("-o"),
             OsStr::new("CanonicalizeHostname=no"),
             OsStr::new("-o"),
-            OsStr::new("ProxyJump=none"),
-            OsStr::new("-o"),
             OsStr::new("ProxyCommand=/bin/false"),
-            OsStr::new("-o"),
-            OsStr::new("ClearAllForwardings=yes"),
             OsStr::new("-o"),
             OsStr::new("BatchMode=yes"),
             OsStr::new("-O"),
@@ -454,8 +497,9 @@ fn cancel_forward(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    // A hung master must not keep the user from their shell.
+    let _ = process::status_timeout(&mut command, CANCEL_TIMEOUT);
 }
 
 fn wait_for_socket(
@@ -541,7 +585,7 @@ fn tty_name(descriptor: i32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{control_mode, destination_index, interactive, resolved_tty};
+    use super::{command_index, control_mode, destination_index, interactive, resolved_tty};
     use std::collections::HashMap;
     use std::ffi::OsString;
 
@@ -561,10 +605,39 @@ mod tests {
     }
 
     #[test]
+    fn options_after_the_destination_precede_the_command() {
+        for (arguments, expected) in [
+            (&["host"][..], Some(1)),
+            (&["host", "command", "-t"], Some(1)),
+            (&["host", "-t", "command", "-N"], Some(2)),
+            (&["host", "-p", "22"], Some(3)),
+            (&["host", "-p22", "-v", "command"], Some(3)),
+            (&["host", "--", "-command"], Some(2)),
+            (&["host", "-"], Some(1)),
+            (&["host", "-p"], Some(2)),
+            (&["host", "-Z"], None),
+        ] {
+            assert_eq!(
+                command_index(&args(arguments), 0),
+                expected,
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn separator_before_the_destination_ends_all_options() {
+        assert_eq!(command_index(&args(&["--", "host", "-v"]), 1), Some(2));
+    }
+
+    #[test]
     fn sessionless_control_modes_are_never_enhanced() {
         assert!(control_mode(&args(&["-N"])));
         assert!(control_mode(&args(&["-O", "check"])));
         assert!(control_mode(&args(&["-TN"])));
+        assert!(control_mode(&args(&["-vO", "check"])));
+        assert!(control_mode(&args(&["-vWhost:22"])));
+        assert!(!control_mode(&args(&["-lNora"])));
         assert!(!control_mode(&args(&["-t", "-p", "22"])));
     }
 
@@ -575,12 +648,28 @@ mod tests {
         assert!(interactive(&args(&["host"]), 0, true));
         assert!(!interactive(&args(&["host"]), 0, false));
         assert!(interactive(&args(&["-t", "host"]), 1, false));
-        assert!(resolved_tty(&settings, &args(&["host"]), 0, true));
+        assert!(resolved_tty(&settings, &args(&["host"]), 0, 1, true));
         assert!(!resolved_tty(
             &settings,
             &args(&["host", "command"]),
             0,
+            1,
             true
         ));
+
+        for (request, expected) in [
+            ("yes", true),
+            ("true", true),
+            ("force", true),
+            ("no", false),
+            ("false", false),
+        ] {
+            let settings = HashMap::from([("requesttty".to_owned(), request.to_owned())]);
+            assert_eq!(
+                resolved_tty(&settings, &args(&["host", "command"]), 0, 1, true),
+                expected,
+                "requesttty {request}"
+            );
+        }
     }
 }
