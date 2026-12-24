@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -442,20 +442,21 @@ pub fn shutdown_signal() -> Option<i32> {
 /// Handle one validated protocol object without socket framing.
 #[must_use]
 pub fn dispatch(request: &Value) -> Value {
-    dispatch_with_terminal(request, None, None)
+    dispatch_with_terminal(request, None, None, Instant::now())
 }
 
 fn dispatch_with_terminal(
     request: &Value,
     direct_terminal: Option<&DirectTerminal>,
     focus: Option<&mut crate::focus::RelayFocus>,
+    arrived: Instant,
 ) -> Value {
     use super::protocol::{VERSION, operation, result};
     if request.get("v").and_then(Value::as_u64) != Some(u64::from(VERSION)) {
         return reply(result::ERROR);
     }
     match request.get("op").and_then(Value::as_str) {
-        Some(operation::NAVIGATE) => handle_navigate(request, direct_terminal),
+        Some(operation::NAVIGATE) => handle_navigate(request, direct_terminal, arrived),
         Some(operation::PREPARE_PATH) => handle_prepare(request),
         Some(operation::ABORT_PATH) => handle_abort(request),
         Some(operation::COMMIT_PATH) => handle_commit(request, direct_terminal),
@@ -583,8 +584,19 @@ pub fn commit(
     let Ok(store) = Store::open(tmux_socket) else {
         return unmatched();
     };
-    let Ok(Some(directive)) = store.claim(client_tty, client_pid, client_created) else {
+    let Ok(claimed) = store.claim(client_tty, client_pid, client_created) else {
         return unmatched();
+    };
+    let Some(directive) = claimed else {
+        return match store.accept_late_reply(client_tty, client_pid, client_created) {
+            Ok(Some(nested)) => {
+                if let Some(pane) = nested {
+                    forward_late_reply(tmux_socket, &pane);
+                }
+                0
+            }
+            _ => unmatched(),
+        };
     };
     if directive.tmux_socket != tmux_socket
         || directive.local_client_tty != client_tty
@@ -596,25 +608,79 @@ pub fn commit(
     }
 
     let handled = match directive.action {
-        DirectiveAction::Forward => directive.forward_pane.as_deref().is_some_and(|pane| {
-            let mut arguments = vec![
-                "-S".to_owned(),
-                tmux_socket.to_owned(),
-                "send-keys".to_owned(),
-                "-t".to_owned(),
-                pane.to_owned(),
-                "-H".to_owned(),
-            ];
-            arguments.extend(COMMIT_KEY.iter().map(|byte| format!("{byte:02x}")));
-            run_tmux(&arguments).is_some_and(|output| output.status.success())
-        }),
-        DirectiveAction::Execute => execute_directive(&directive),
+        DirectiveAction::Forward => directive
+            .forward_pane
+            .as_deref()
+            .is_some_and(|pane| send_commit_key(tmux_socket, pane)),
+        // The sender gave up on an old key and reported it as failed. It must
+        // not act now, when the user may have moved on.
+        DirectiveAction::Execute => {
+            !directive.older_than(RELAY_TIMEOUT) && execute_directive(&directive)
+        }
     };
     let _ = store.record_result(&directive.nonce, handled);
     0
 }
 
-fn handle_navigate(request: &Value, direct_terminal: Option<&DirectTerminal>) -> Value {
+/// Type the inward commit key into the pane of a nested tmux.
+fn send_commit_key(tmux_socket: &str, pane: &str) -> bool {
+    let mut arguments = vec![
+        "-S".to_owned(),
+        tmux_socket.to_owned(),
+        "send-keys".to_owned(),
+        "-t".to_owned(),
+        pane.to_owned(),
+        "-H".to_owned(),
+    ];
+    arguments.extend(COMMIT_KEY.iter().map(|byte| format!("{byte:02x}")));
+    run_tmux(&arguments).is_some_and(|output| output.status.success())
+}
+
+/// Tell the tmux nested in `pane` that its lost reply has arrived as well.
+///
+/// The reply can be hours late, and the nested client may have left the pane
+/// to a shell, which would show the key as text. A tmux client draws on the
+/// alternate screen, but a lost connection can leave that on for the shell, so
+/// the pane must also still run something that can lead to a tmux.
+fn forward_late_reply(tmux_socket: &str, pane: &str) {
+    let state = run_tmux(&[
+        "-S".to_owned(),
+        tmux_socket.to_owned(),
+        "display-message".to_owned(),
+        "-p".to_owned(),
+        "-t".to_owned(),
+        pane.to_owned(),
+        "#{alternate_on} #{pane_current_command}".to_owned(),
+    ]);
+    let state = state.map_or_else(String::new, |output| {
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    });
+    if hosts_nested_tmux(&state) {
+        send_commit_key(tmux_socket, pane);
+    }
+}
+
+/// Judge a pane by its `#{alternate_on} #{pane_current_command}`.
+fn hosts_nested_tmux(state: &str) -> bool {
+    // On Linux, a tmux client calls itself `tmux: client`.
+    state.strip_prefix("1 ").is_some_and(|command| {
+        matches!(
+            command.split(':').next(),
+            Some("tmux" | "ssh" | "termnav" | "mosh" | "mosh-client" | "et")
+        )
+    })
+}
+
+fn handle_navigate(
+    request: &Value,
+    direct_terminal: Option<&DirectTerminal>,
+    arrived: Instant,
+) -> Value {
+    // A key can wait for its turn behind one whose reply is lost. Its sender
+    // has reported it as failed by now, so it must not ask the terminal either.
+    if arrived.elapsed() > RELAY_TIMEOUT {
+        return reply("error");
+    }
     let Some(nonce) = request
         .get("nonce")
         .and_then(Value::as_str)
@@ -644,7 +710,7 @@ fn handle_navigate(request: &Value, direct_terminal: Option<&DirectTerminal>) ->
         let Ok(store) = Store::open(&info.scope.socket) else {
             return reply("error");
         };
-        if store.arm(&mut directive).is_err() {
+        if store.arm(&mut directive, arrived.elapsed()).is_err() {
             return reply("error");
         }
         let parent = parent_relay(Some(info));
@@ -729,7 +795,7 @@ fn handle_prepare(request: &Value) -> Value {
     let Ok(store) = Store::open(&info.scope.socket) else {
         return reply("error");
     };
-    if store.arm(&mut directive).is_err() {
+    if store.arm(&mut directive, Duration::ZERO).is_err() {
         return reply("error");
     }
     if parent.is_empty() {
@@ -1277,6 +1343,7 @@ fn handle_connection(
     if reader.read_line(&mut line).is_err() || line.len() > 512 || !line.ends_with('\n') {
         return;
     }
+    let arrived = Instant::now();
     let Ok(request) = serde_json::from_str::<Value>(&line) else {
         return;
     };
@@ -1290,7 +1357,7 @@ fn handle_connection(
         if ordering.stopped() || owner_fd.is_some_and(owner_closed) {
             return;
         }
-        dispatch_with_terminal(&request, direct_terminal, Some(&mut focus))
+        dispatch_with_terminal(&request, direct_terminal, Some(&mut focus), arrived)
     } else {
         let Some(ticket) = ordering.enter() else {
             return;
@@ -1304,7 +1371,7 @@ fn handle_connection(
             ordering.leave(ticket);
             return;
         }
-        let response = dispatch_with_terminal(&request, direct_terminal, None);
+        let response = dispatch_with_terminal(&request, direct_terminal, None, arrived);
         ordering.leave(ticket);
         response
     };
@@ -1461,8 +1528,21 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        SocketPathGuard, dispatch, prepare_socket_path, relay_path, wire_action, wire_scope,
+        SocketPathGuard, dispatch, hosts_nested_tmux, prepare_socket_path, relay_path, wire_action,
+        wire_scope,
     };
+
+    #[test]
+    fn late_reply_goes_only_to_a_pane_that_can_lead_to_a_tmux() {
+        for state in ["1 tmux", "1 tmux: client", "1 ssh", "1 termnav", "1 mosh"] {
+            assert!(hosts_nested_tmux(state), "{state}");
+        }
+        for state in [
+            "0 tmux", "0 bash", "1 bash", "1 zsh", "1 nvim", "1 ", "", "1",
+        ] {
+            assert!(!hosts_nested_tmux(state), "{state}");
+        }
+    }
     use crate::navigation::Action;
 
     #[test]

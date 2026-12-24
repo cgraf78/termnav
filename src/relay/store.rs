@@ -115,6 +115,12 @@ impl Directive {
         }
     }
 
+    /// Report whether the action was requested longer ago than `limit`.
+    #[must_use]
+    pub fn older_than(&self, limit: Duration) -> bool {
+        wall_seconds() - self.prepared_at > limit.as_secs_f64()
+    }
+
     fn client_key(&self) -> (&str, u32, u64) {
         (
             &self.local_client_tty,
@@ -141,17 +147,19 @@ impl Store {
     }
 
     /// Allocate a monotonic sequence and durably publish one pending action.
-    pub fn arm(&self, directive: &mut Directive) -> io::Result<u64> {
+    ///
+    /// `waited` is how long its request had already been waiting for a turn.
+    pub fn arm(&self, directive: &mut Directive, waited: Duration) -> io::Result<u64> {
         if !directive.valid() || directive.tmux_socket != self.socket {
             return Err(invalid("invalid directive"));
         }
         directive.ready = false;
         directive.claimed = false;
-        directive.prepared_at = wall_seconds();
+        directive.prepared_at = wall_seconds() - waited.as_secs_f64();
         directive.owner_pid = std::process::id();
 
         let _lock = self.lock()?;
-        if self.poison_path(directive).exists() {
+        if self.poison_path(directive.client_key()).exists() {
             return Err(invalid("client commit stream is poisoned"));
         }
         if self.matching_exists(directive)? {
@@ -242,6 +250,30 @@ impl Store {
         Ok(None)
     }
 
+    /// Accept a terminal reply that came after its action had timed out.
+    ///
+    /// Call this when [`Store::claim`] found nothing. A blocked client sends no
+    /// new query, so the first reply after the block is the lost one, and the
+    /// client's reply stream is in step again. Returns `None` if this client
+    /// was not blocked, and otherwise the pane of a nested tmux that waits for
+    /// the same reply, if there is one.
+    pub fn accept_late_reply(
+        &self,
+        client_tty: &str,
+        client_pid: u32,
+        client_created: u64,
+    ) -> io::Result<Option<Option<String>>> {
+        let _lock = self.lock()?;
+        let path = self.poison_path((client_tty, client_pid, client_created));
+        let forward = match fs::read_to_string(&path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        fs::remove_file(path)?;
+        Ok(Some(Some(forward).filter(|pane| valid_pane(pane))))
+    }
+
     /// Publish the definitive commit result and retire its pending action.
     pub fn record_result(&self, nonce: &str, handled: bool) -> io::Result<()> {
         let payload: &[u8] = if handled { b"handled\n" } else { b"error\n" };
@@ -266,8 +298,9 @@ impl Store {
 
     /// Wait for the terminal handler's durable receipt.
     ///
-    /// Timeout removes the exact action before poisoning the physical client.
-    /// A very late nonce-less reply can then never execute a later gesture.
+    /// Timeout removes the exact action and blocks the physical client until
+    /// the lost reply arrives or the client detaches. A very late nonce-less
+    /// reply can then never execute a later gesture.
     pub fn wait_for_consumption(&self, nonce: &str) -> io::Result<bool> {
         if let Some(result) = self.take_result(nonce)? {
             return Ok(result);
@@ -282,17 +315,43 @@ impl Store {
             }
             thread::sleep(COMMIT_POLL);
         }
-        let _ = self.remove(nonce)?;
-        let _ = fs::remove_file(self.result_path(nonce));
-        match self.publish_exclusive(
-            &self.poison_path(&directive),
-            b"lost terminal commit response\n",
-        ) {
+        self.expire(&directive)
+    }
+
+    /// Retire a timed-out action, and block its client if the reply is lost.
+    fn expire(&self, directive: &Directive) -> io::Result<bool> {
+        // Decide under the lock that `claim` takes, so a reply that arrives
+        // now either still finds the action or finds the block to clear.
+        let _lock = self.lock()?;
+        let path = self.directive_path(&directive.nonce);
+        let current = read_directive(&path)?;
+        match fs::remove_file(path) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        if let Some(result) = self.take_result(&directive.nonce)? {
+            return Ok(result);
+        }
+        // A claimed action already used its reply, however slow it is to
+        // finish. No other reply will come that could clear a block.
+        if !current.is_some_and(|current| current.claimed) {
+            self.block(directive)?;
+        }
         Ok(false)
+    }
+
+    /// Refuse new actions for the client until its lost reply arrives.
+    fn block(&self, directive: &Directive) -> io::Result<()> {
+        // A nested tmux that prepared the same action waits for its reply too.
+        let forward = directive.forward_pane.as_deref().unwrap_or_default();
+        match self.publish_exclusive(
+            &self.poison_path(directive.client_key()),
+            forward.as_bytes(),
+        ) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn lock(&self) -> io::Result<FileLock> {
@@ -317,11 +376,8 @@ impl Store {
         self.directory.join(format!("{nonce}.result"))
     }
 
-    fn poison_path(&self, directive: &Directive) -> PathBuf {
-        let identity = format!(
-            "{}\0{}\0{}",
-            directive.local_client_tty, directive.local_client_pid, directive.local_client_created
-        );
+    fn poison_path(&self, (tty, pid, created): (&str, u32, u64)) -> PathBuf {
+        let identity = format!("{tty}\0{pid}\0{created}");
         self.directory
             .join(format!(".poison-{}", digest_prefix(&identity, 16)))
     }
@@ -352,11 +408,8 @@ impl Store {
             }
             if !pid_alive(current.owner_pid) {
                 let _ = fs::remove_file(path);
-                if current.ready {
-                    let _ = self.publish_exclusive(
-                        &self.poison_path(&current),
-                        b"lost terminal commit response\n",
-                    );
+                if current.ready && !current.claimed {
+                    let _ = self.block(&current);
                     return Ok(true);
                 }
                 continue;
@@ -373,11 +426,8 @@ impl Store {
         };
         if !pid_alive(directive.owner_pid) {
             let _ = fs::remove_file(path);
-            if directive.ready {
-                let _ = self.publish_exclusive(
-                    &self.poison_path(&directive),
-                    b"lost terminal commit response\n",
-                );
+            if directive.ready && !directive.claimed {
+                let _ = self.block(&directive);
             }
             return Ok(None);
         }
@@ -525,13 +575,114 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{Directive, DirectiveAction};
+    use super::{Directive, DirectiveAction, Store};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn store(name: &str) -> (Store, Fixture) {
+        let directory =
+            std::env::temp_dir().join(format!("termnav-store-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("create store fixture");
+        let store = Store {
+            directory: directory.clone(),
+            socket: "/tmp/tmux.sock".to_owned(),
+        };
+        (store, Fixture(directory))
+    }
+
+    /// Publish an action whose terminal query has been sent.
+    fn send(store: &Store, nonce: &str, forward_pane: Option<&str>) -> Directive {
+        let mut directive = directive(nonce);
+        if forward_pane.is_some() {
+            directive.action = DirectiveAction::Forward;
+            directive.forward_pane = forward_pane.map(str::to_owned);
+        }
+        store
+            .arm(&mut directive, Duration::ZERO)
+            .expect("arm the action");
+        assert!(store.mark_committed(nonce).expect("commit the action"));
+        directive
+    }
 
     #[test]
-    fn action_specific_schema_fails_closed() {
-        let mut directive = Directive {
+    fn late_reply_unblocks_its_client_once() {
+        let (store, _fixture) = store("late");
+        let lost = send(&store, "aaaaaaaaaaaa", None);
+        assert!(!store.expire(&lost).expect("time out"));
+        assert!(
+            store
+                .arm(&mut directive("bbbbbbbbbbbb"), Duration::ZERO)
+                .is_err()
+        );
+
+        assert!(store.claim("/dev/pts/1", 1, 80).expect("claim").is_none());
+        assert_eq!(
+            store.accept_late_reply("/dev/pts/2", 2, 80).unwrap(),
+            None,
+            "another client's reply"
+        );
+        assert_eq!(
+            store.accept_late_reply("/dev/pts/1", 1, 80).unwrap(),
+            Some(None)
+        );
+        assert_eq!(store.accept_late_reply("/dev/pts/1", 1, 80).unwrap(), None);
+        send(&store, "bbbbbbbbbbbb", None);
+    }
+
+    #[test]
+    fn late_reply_names_the_nested_pane_that_waits_too() {
+        let (store, _fixture) = store("nested");
+        let lost = send(&store, "aaaaaaaaaaaa", Some("%2"));
+        assert!(!store.expire(&lost).expect("time out"));
+        assert_eq!(
+            store.accept_late_reply("/dev/pts/1", 1, 80).unwrap(),
+            Some(Some("%2".to_owned()))
+        );
+    }
+
+    #[test]
+    fn age_includes_the_wait_for_a_turn() {
+        let (store, _fixture) = store("age");
+        let mut queued = directive("aaaaaaaaaaaa");
+        store
+            .arm(&mut queued, Duration::from_secs(5))
+            .expect("arm the action");
+        assert!(queued.older_than(Duration::from_secs(4)));
+        assert!(!queued.older_than(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn slow_action_that_used_its_reply_does_not_block() {
+        let (store, _fixture) = store("claimed");
+        let slow = send(&store, "aaaaaaaaaaaa", None);
+        assert!(store.claim("/dev/pts/1", 1, 80).expect("claim").is_some());
+        assert!(!store.expire(&slow).expect("time out"));
+        send(&store, "bbbbbbbbbbbb", None);
+    }
+
+    #[test]
+    fn result_that_arrives_with_the_timeout_counts() {
+        let (store, _fixture) = store("result");
+        let handled = send(&store, "aaaaaaaaaaaa", None);
+        store
+            .record_result("aaaaaaaaaaaa", true)
+            .expect("record the result");
+        assert!(store.expire(&handled).expect("time out"));
+        send(&store, "bbbbbbbbbbbb", None);
+    }
+
+    fn directive(nonce: &str) -> Directive {
+        Directive {
             v: 2,
-            nonce: "aaaaaaaaaaaa".to_owned(),
+            nonce: nonce.to_owned(),
             seq: 0,
             action: DirectiveAction::Execute,
             ready: false,
@@ -549,7 +700,12 @@ mod tests {
             scope: Some("pane".to_owned()),
             direction: Some("left".to_owned()),
             forward_pane: None,
-        };
+        }
+    }
+
+    #[test]
+    fn action_specific_schema_fails_closed() {
+        let mut directive = directive("aaaaaaaaaaaa");
         assert!(directive.valid());
 
         directive.direction = Some("diagonal".to_owned());

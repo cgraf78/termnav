@@ -893,6 +893,17 @@ class RelayHarness:
         return active[0]
 
 
+@dataclasses.dataclass(frozen=True)
+class ThreeLevels:
+    """Three nested tmux servers, outermost first, and the innermost relay."""
+
+    outer: tuple[str, str]
+    middle: tuple[str, str]
+    inner: tuple[str, str, str]
+    relay: str
+    terminal: TerminalClient
+
+
 class RelayTerminalTest(unittest.TestCase):
     relay: str
     python_relay: str
@@ -1870,7 +1881,9 @@ class RelayTerminalTest(unittest.TestCase):
             "parent pane bubble",
         )
 
-    def test_three_tmux_levels_prepare_before_one_terminal_barrier(self) -> None:
+    def three_levels(self) -> ThreeLevels:
+        """Attach three nested tmux servers with one relay each."""
+
         inner_socket = self.harness.new_server("deep-inner", "inner", "cat")
         inner_left = self.harness.tmux(
             inner_socket, "display-message", "-p", "-t", "inner", "#{pane_id}"
@@ -1926,19 +1939,137 @@ class RelayTerminalTest(unittest.TestCase):
         )
         self.harness.wait_for_nested_client(middle_socket, middle_pane, inner_socket, inner_left)
         inner_relay = self.harness.start_relay("deep-inner", inner_socket, inner_left)
+        return ThreeLevels(
+            outer=(outer_socket, outer_pane),
+            middle=(middle_socket, middle_pane),
+            inner=(inner_socket, inner_left, inner_right),
+            relay=inner_relay,
+            terminal=terminal,
+        )
 
-        request = self.harness.start_send(inner_relay, "pane-select", "right")
-        terminal.read_until(COMMIT_QUERY, timeout=RELAY_TRANSACTION_TIMEOUT)
+    def test_three_tmux_levels_prepare_before_one_terminal_barrier(self) -> None:
+        levels = self.three_levels()
+        inner_socket, inner_left, inner_right = levels.inner
+
+        request = self.harness.start_send(levels.relay, "pane-select", "right")
+        levels.terminal.read_until(COMMIT_QUERY, timeout=RELAY_TRANSACTION_TIMEOUT)
         self.assertEqual(inner_left, self.harness.active_pane(inner_socket, "inner"))
-        self.assertEqual(middle_pane, self.harness.active_pane(middle_socket, "middle"))
-        self.assertEqual(outer_pane, self.harness.active_pane(outer_socket, "outer"))
-        terminal.send(DECRQM_RESPONSES[1])
+        self.assertEqual(levels.middle[1], self.harness.active_pane(levels.middle[0], "middle"))
+        self.assertEqual(levels.outer[1], self.harness.active_pane(levels.outer[0], "outer"))
+        levels.terminal.send(DECRQM_RESPONSES[1])
         self.harness.finish_send(request, "pane-select", "right")
 
         wait_for(
             lambda: self.harness.active_pane(inner_socket, "inner") == inner_right,
             "three-level nested commit",
         )
+
+    def lose_reply(self, relay_socket: str, terminal: TerminalClient) -> None:
+        """Send one key whose terminal reply does not come in time."""
+
+        request = self.harness.start_send(relay_socket, "pane-select", "right")
+        terminal.read_until(COMMIT_QUERY, timeout=RELAY_TRANSACTION_TIMEOUT)
+        request.communicate(timeout=20)
+        self.assertNotEqual(0, request.returncode, "a key without a reply reported success")
+
+        blocked = self.harness.start_send(relay_socket, "pane-select", "right")
+        blocked.communicate(timeout=20)
+        self.assertNotEqual(0, blocked.returncode, "a key ran while a reply was outstanding")
+        self.assertNotIn(COMMIT_QUERY, terminal.drain())
+        # Each level times out by itself, and an inner one starts to wait later.
+        wait_for(lambda: self.blocked_clients() == 3, "every level to give up", timeout=20)
+
+    def blocked_clients(self) -> int:
+        """Count the tmux clients that wait for a lost reply."""
+
+        return len(list(self.harness.runtime.rglob(".poison-*")))
+
+    def test_late_reply_unblocks_every_tmux_level(self) -> None:
+        levels = self.three_levels()
+        inner_socket, inner_left, inner_right = levels.inner
+        self.lose_reply(levels.relay, levels.terminal)
+
+        levels.terminal.send(DECRQM_RESPONSES[1])
+
+        def navigates() -> bool:
+            # The late reply still travels inward, so an early key may fail.
+            request = self.harness.start_send(levels.relay, "pane-select", "right")
+            _payload, queried = levels.terminal.read_until_or(
+                COMMIT_QUERY, lambda: request.poll() is not None, timeout=20
+            )
+            if queried:
+                self.assertEqual(inner_left, self.harness.active_pane(inner_socket, "inner"))
+                levels.terminal.send(DECRQM_RESPONSES[1])
+            request.communicate(timeout=20)
+            return request.returncode == 0
+
+        wait_for(navigates, "navigation after the late reply")
+        self.assertEqual(inner_right, self.harness.active_pane(inner_socket, "inner"))
+
+    def test_key_that_was_reported_as_failed_never_acts(self) -> None:
+        levels = self.three_levels()
+        inner_socket, inner_left, _inner_right = levels.inner
+        request = self.harness.start_send(levels.relay, "pane-select", "right")
+        levels.terminal.read_until(COMMIT_QUERY, timeout=RELAY_TRANSACTION_TIMEOUT)
+        queued = self.harness.start_send(levels.relay, "pane-select", "right")
+        for key in (request, queued):
+            key.communicate(timeout=20)
+            self.assertNotEqual(0, key.returncode)
+        # The outer level has given up. The inner ones started to wait later and
+        # still hold the action when the reply comes through.
+        self.assertEqual(1, self.blocked_clients())
+
+        levels.terminal.send(DECRQM_RESPONSES[1])
+        # A relay takes one request at a time, so by the time it answers this
+        # one, the queued key has had its turn.
+        self.harness.protocol(levels.relay, {"v": 2, "op": "readiness-probe"}, timeout=20)
+        levels.terminal.synchronize_input()
+        self.assertNotIn(COMMIT_QUERY, levels.terminal.drain())
+        # The middle level removes its file only after it passed the key inward.
+        wait_for(
+            lambda: not list(self.harness.runtime.rglob("*.json")),
+            "no pending action to remain",
+        )
+        self.assertEqual(inner_left, self.harness.active_pane(inner_socket, "inner"))
+        self.assertEqual(0, self.blocked_clients())
+
+    def test_late_reply_is_not_typed_into_a_shell(self) -> None:
+        levels = self.three_levels()
+        self.lose_reply(levels.relay, levels.terminal)
+        outer_socket, outer_pane = levels.outer
+        self.harness.tmux(outer_socket, "respawn-pane", "-k", "-t", outer_pane, "exec cat -v")
+
+        # Do not ask for `cat`: where one program provides all core utilities,
+        # tmux reports the name of that program.
+        def client_left() -> bool:
+            command, alternate = (
+                self.harness.tmux(
+                    outer_socket,
+                    "display-message",
+                    "-p",
+                    "-t",
+                    outer_pane,
+                    "#{pane_current_command} #{alternate_on}",
+                )
+                .stdout.strip()
+                .rsplit(" ", 1)
+            )
+            return not command.startswith("tmux") and alternate == "0"
+
+        wait_for(client_left, "the nested client to leave the pane")
+        levels.terminal.send(DECRQM_RESPONSES[1])
+        wait_for(
+            lambda: self.blocked_clients() == 2,
+            "only the outer tmux to accept the late reply",
+        )
+        levels.terminal.synchronize_input()
+        self.harness.tmux(outer_socket, "send-keys", "-t", outer_pane, "after", "Enter")
+
+        def shown() -> str:
+            return self.harness.tmux(outer_socket, "capture-pane", "-p", "-t", outer_pane).stdout
+
+        wait_for(lambda: "after" in shown(), "text typed after the late reply")
+        self.assertNotIn("777009", shown())
 
     def assert_teardown_kills(self, server: OwnedProcess) -> None:
         """Close the harness and require server and root to be gone."""
