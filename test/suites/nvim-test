@@ -8,7 +8,7 @@ TERMNAV_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pw
 TERMNAV_ROOT="$(cd -- "$TERMNAV_TEST_DIR/.." && pwd -P)"
 
 # shellcheck source=../helpers.sh
-. "$TERMNAV_TEST_DIR/helpers.sh"
+. "$TERMNAV_TEST_DIR/helpers.sh" || exit 1
 
 _nvim_test_pane_key() {
   local pane=$1 tmux_value=${TMUX:-} tmux_fields tmux_socket tmux_pid key
@@ -878,6 +878,35 @@ expected="$(printf '1\n1\n%s\nrwx------\nrwx------\nrwx------\nrwx------\nrwx---
 _assert_eq "setup: publishes private atomic owner-scoped registry records" \
   "$expected" "$result"
 
+# The editor waits for each of these publications. Flushing a record to disk
+# would make every change of buffer or window as slow as the disk is.
+NVIM_TMUX_OPEN_FOCUS=$(_tmpdir)
+result=$(_nvim_lua "
+  vim.env.HOME = nil
+  vim.env.XDG_STATE_HOME = '$NVIM_TMUX_OPEN_FOCUS'
+  local uv = vim.uv or vim.loop
+  local flushes = 0
+  for _, name in ipairs({ 'fs_fsync', 'fs_fdatasync' }) do
+    local flush = uv[name]
+    uv[name] = function(...)
+      flushes = flushes + 1
+      return flush(...)
+    end
+  end
+  dofile('$opener_module').setup()
+  local latest = '$NVIM_TMUX_OPEN_FOCUS/nvim-tmux-open/registry/current/latest'
+  local previous = vim.fn.readfile(latest)
+  for _, event in ipairs({ 'BufEnter', 'WinEnter', 'TermEnter', 'FocusGained' }) do
+    vim.api.nvim_exec_autocmds(event, {})
+    local record = vim.fn.readfile(latest)
+    print(event .. ' ' .. tostring(#record == 4 and record[2] > previous[2]))
+    previous = record
+  end
+  print('flushes ' .. flushes)
+")
+_assert_eq "setup: a focus change publishes again without waiting for the disk" \
+  "$(printf 'BufEnter true\nWinEnter true\nTermEnter true\nFocusGained true\nflushes 0')" "$result"
+
 NVIM_TMUX_OPEN_COMMA=$(_tmpdir)
 for server_pid in 101 202; do
   _nvim_lua "
@@ -980,7 +1009,6 @@ for fail_at in 1 2 3 4 5; do
     },
     uv = {
       fs_close = function() return true end,
-      fs_fsync = function() return true end,
       fs_lstat = function() return { type = 'directory', uid = 501 } end,
       fs_open = function() next_fd = next_fd + 1; return next_fd end,
       fs_rename = function()

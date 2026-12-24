@@ -25,7 +25,7 @@ export DISPLAY=:99
 export WAYLAND_DISPLAY=wayland-99
 
 # shellcheck source=../helpers.sh
-. "$TERMNAV_TEST_DIR/helpers.sh"
+. "$TERMNAV_TEST_DIR/helpers.sh" || exit 1
 
 _process_running() {
   local pid=$1 stat state
@@ -74,6 +74,53 @@ done
 _assert_eq "test isolation: URL fallbacks reach a failing opener, not a browser" \
   false "${BROWSER-unset}"
 
+# Without the helper, a suite would go on with no protection at all.
+unguarded=""
+for suite in "$TERMNAV_TEST_DIR"/suites/*-test; do
+  loads=$(grep -m 1 -E '^(\.|source) .*helpers\.sh"' "$suite") || continue
+  [[ $loads == *' || exit 1' ]] || unguarded+=" ${suite##*/}"
+done
+_assert_eq "test isolation: every suite stops when its helper does not load" "" "$unguarded"
+
+# A fixture that lost its path means the current directory. Start a suite in a
+# repository, with its temporary files below that repository too, and let it
+# make the usual changes without a path. A Git hook names its repository in the
+# environment as well.
+for caller in plain hook; do
+  outside=$(_tmpdir) || exit 1
+  : "${outside:?}"
+  git -C "$outside" init --quiet --template='' || exit 1
+  git -C "$outside" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    -c commit.gpgsign=false commit --quiet --allow-empty -m sentinel || exit 1
+  mkdir "$outside/tmp"
+  outside_config=$(<"$outside/.git/config")
+  outside_refs=$(git -C "$outside" for-each-ref)
+  caller_env=(TMPDIR="$outside/tmp")
+  [[ $caller == hook ]] && caller_env+=(GIT_DIR="$outside/.git" GIT_WORK_TREE="$outside")
+  lost_path_log=$(
+    cd "$outside" || exit 1
+    # The child shell expands its own positional parameter.
+    # shellcheck disable=SC2016
+    env -u GIT_CEILING_DIRECTORIES "${caller_env[@]}" "$BASH" -c '
+      . "$1"
+      repo=""
+      for command in "config core.bare true" "worktree add ../lost" "branch lost"; do
+        (cd "$repo" && git $command) >/dev/null 2>&1 && echo "ran in the current directory: $command"
+        git -C "$repo" $command >/dev/null 2>&1 && echo "ran with an empty -C: $command"
+        (cd "$(_tmpdir)" && git $command) >/dev/null 2>&1 && echo "ran above a fixture: $command"
+        git -C .. $command >/dev/null 2>&1 && echo "ran above the start directory: $command"
+      done
+      echo finished
+    ' bash "$TERMNAV_TEST_DIR/helpers.sh" 2>&1
+  )
+  _assert_eq "test isolation: Git finds no repository without a fixture path ($caller caller)" \
+    "finished" "$lost_path_log"
+  _assert_eq "test isolation: the caller's repository keeps its settings ($caller caller)" \
+    "$outside_config" "$(<"$outside/.git/config")"
+  _assert_eq "test isolation: the caller's repository keeps its branches ($caller caller)" \
+    "$outside_refs" "$(git --git-dir="$outside/.git" -c core.bare=false for-each-ref)"
+done
+
 tool_fixture=$(_tmpdir)
 mkdir "$tool_fixture/candidate:dir" "$tool_fixture/ambient" "$tool_fixture/tmp:dir"
 mkdir "$tool_fixture/mktemp-bin" "$tool_fixture/-nested-tmp" "$tool_fixture/platform-tmp"
@@ -120,6 +167,18 @@ tool_output=$(env -u BASH_ENV -u ENV PATH="$tool_fixture/ambient:$PATH" \
   "$BASH" -c '. "$1" && "$TERMNAV_TEST_BINARY"' bash "$TERMNAV_TEST_DIR/helpers.sh")
 _assert_exit "test isolation: a bare binary override resolves successfully" 0 "$?"
 _assert_eq "test isolation: editor tools cannot replace a bare override" "selected fixture" "$tool_output"
+
+# The helper leaves the caller's directory, so paths relative to it must be
+# resolved before: the editor's, and the helper's own.
+mkdir "$tool_fixture/test" "$tool_fixture/src"
+cp "$TERMNAV_TEST_DIR/helpers.sh" "$TERMNAV_TEST_DIR/tmux-version.sh" "$tool_fixture/test/"
+cp "$TERMNAV_TEST_DIR/../src/tmux_version.rs" "$tool_fixture/src/"
+cp "$tool_fixture/candidate:dir/selected" "$tool_fixture/editor/nvim"
+# shellcheck disable=SC2016 # The child shell expands its own variables.
+tool_output=$(cd "$tool_fixture" && env -u BASH_ENV -u ENV TERMNAV_TEST_NVIM_BINARY=./editor/nvim \
+  "$BASH" -c '. ./test/helpers.sh || exit 1; nvim; _tmux_floor' 2>&1)
+_assert_eq "test isolation: a relative helper and a relative editor resolve from the caller's directory" \
+  $'selected fixture\n'"$(_tmux_floor)" "$tool_output"
 
 tool_status=0
 # shellcheck disable=SC2016 # The child shell sets its own positional parameters.
