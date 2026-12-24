@@ -284,6 +284,20 @@ _assert_eq "pane move: exact current-scope source moves to its neighbor" \
 _assert_eq "pane move: exact current-scope neighbor takes the source position" \
   "$exact_source_before" "$(pane_position "$move_top_right")"
 
+# This terminal does not name itself, so tmux expands the unquoted
+# `--client-termtype #{q:client_termtype}` of a key binding to the bare option.
+_assert_eq "pane move: the fixture client reports no terminal type" "" "$exact_termtype"
+env -u TMUX -u TMUX_PANE "$navigate" pane-move left \
+  --client-pid "$exact_pid" \
+  --client-tty "$exact_tty" \
+  --client-created "$exact_created" \
+  --client-termtype \
+  --source-socket "$socket_path" \
+  --source-pane "$exact_pane" \
+  --source-session "$exact_session" || true
+_assert_eq "pane move: a key works in a terminal that does not name itself" \
+  "$exact_source_before" "$(pane_position "$move_top_left")"
+
 stale_layout=$(tmux -S "$socket_path" list-panes -t nav:moves \
   -F '#{pane_id}|#{pane_left}|#{pane_top}')
 set +e
