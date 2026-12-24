@@ -79,10 +79,39 @@ _assert_exit "relay readiness: a listening socket is ready" 0 "$listening_wait_r
 kill "$listening_pid" 2>/dev/null || true
 wait "$listening_pid" 2>/dev/null || true
 
+# Start Termnav's own relay on socket $1. It has no tmux, so every request that
+# it accepts reaches the Python peer behind it, which writes it to log $2.
+# Sets server_pid and peer_pid; a test of the peer alone would test a stand-in.
+start_logged_relay() {
+  python3 "$relay_server" --socket "${1%.sock}.peer" --log "$2" &
+  peer_pid=$!
+  _wait_for_unix_listener "${1%.sock}.peer"
+  # Under a permissive umask the relay itself must keep other users out. Only
+  # the relay gets it, because the peer writes a Python cache into the checkout.
+  (
+    umask 000
+    exec env -u TMUX -u TMUX_PANE TERMNAV_PARENT_RELAY="${1%.sock}.peer" \
+      "$relay" serve --socket "$1"
+  ) &
+  server_pid=$!
+  _wait_for_unix_listener "$1"
+}
+
+stop_logged_relay() {
+  kill "$server_pid" "$peer_pid" 2>/dev/null || true
+  wait "$server_pid" "$peer_pid" 2>/dev/null || true
+  server_pid="" peer_pid=""
+}
+
+server_pid="" peer_pid=""
+cleanup_relay_test() {
+  [[ -z "$server_pid$peer_pid" ]] || stop_logged_relay
+  _cleanup
+}
+trap cleanup_relay_test EXIT
+
 echo "=== relay protocol ==="
-python3 "$relay_server" --socket "$socket" --log "$log" &
-server_pid=$!
-_wait_for_unix_listener "$socket"
+start_logged_relay "$socket" "$log"
 TERMNAV_PARENT_RELAY="$socket" "$relay" send pane-select left
 TERMNAV_PARENT_RELAY="$socket" "$relay" send pane-select down
 TERMNAV_PARENT_RELAY="$socket" "$relay" send tab-select next
@@ -90,8 +119,7 @@ TERMNAV_PARENT_RELAY="$socket" "$relay" send tab-select previous
 TERMNAV_PARENT_RELAY="$socket" "$relay" send tab-move left
 TERMNAV_PARENT_RELAY="$socket" "$relay" send tab-move right
 socket_mode="$(stat -c %a "$socket" 2>/dev/null || stat -f %Lp "$socket")"
-kill "$server_pid"
-wait "$server_pid" 2>/dev/null || true
+stop_logged_relay
 _assert_eq "relay: accepts every navigation operation" \
   $'pane left\npane down\nwindow next\nwindow previous\nmove left\nmove right' "$(cat "$log")"
 _assert_eq "relay: owner-only socket permissions" 600 "$socket_mode"
@@ -136,28 +164,42 @@ _assert_eq "relay: two arbitrary hops preserve forward and reverse operations" \
 
 malformed_socket="$tmp/malformed.sock"
 malformed_log="$tmp/malformed.log"
-python3 "$relay_server" --socket "$malformed_socket" --log "$malformed_log" &
-malformed_pid=$!
-_wait_for_unix_listener "$malformed_socket"
+start_logged_relay "$malformed_socket" "$malformed_log"
 python3 - "$malformed_socket" <<'PY'
 import socket
 import sys
-for payload in (b"not-json\n", b'{"v":2,"scope":"pane","direction":"left"}\n', b"x" * 257):
+
+
+def request(direction, size=0):
+    """Build a request that only its length can make invalid."""
+    body = b'{"v":2,"op":"navigate","scope":"pane","nonce":"abcdefabcdef","direction":"%s"}'
+    return (body % direction).ljust(size - 1) + b"\n"
+
+
+for payload in (
+    b"not-json\n",
+    b'{"v":2,"scope":"pane","direction":"left"}\n',
+    b"x" * 600,
+    request(b"down", size=513),
+    request(b"right", size=512),
+):
     with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
         client.connect(sys.argv[1])
         client.sendall(payload)
+        try:
+            client.recv(513)  # wait until the relay is done with this one
+        except ConnectionResetError:
+            pass  # it hung up without reading all of an oversized request
 PY
 TERMNAV_PARENT_RELAY="$malformed_socket" "$relay" send pane-select up
-kill "$malformed_pid"
-wait "$malformed_pid" 2>/dev/null || true
+stop_logged_relay
 _assert_eq "relay: malformed and oversized messages cannot trigger routing" \
-  "pane up" "$(cat "$malformed_log")"
+  $'pane right\npane up' "$(cat "$malformed_log")"
 
 concurrent_socket="$tmp/concurrent.sock"
 concurrent_log="$tmp/concurrent.log"
-python3 "$relay_server" --socket "$concurrent_socket" --log "$concurrent_log" &
-concurrent_pid=$!
-_wait_for_unix_listener "$concurrent_socket"
+start_logged_relay "$concurrent_socket" "$concurrent_log"
 python3 - "$concurrent_socket" <<'PY'
 import json
 import socket
@@ -213,8 +255,7 @@ set -e
 _assert_exit "relay: a live client's wrong TTY fails closed" 1 "$tty_mismatch_rc"
 kill "$client_pid" 2>/dev/null || true
 wait "$client_pid" 2>/dev/null || true
-kill "$concurrent_pid"
-wait "$concurrent_pid" 2>/dev/null || true
+stop_logged_relay
 
 negative_socket="$tmp/negative.sock"
 env -u TMUX -u TMUX_PANE -u TERMNAV_PARENT_RELAY \
