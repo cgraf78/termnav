@@ -219,7 +219,13 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                 options.client_tty = Some(value(arguments, &mut index, argument)?.to_owned());
             }
             "--client-termtype" => {
-                options.client_termtype = Some(value(arguments, &mut index, argument)?.to_owned());
+                // tmux expands an unquoted `#{q:client_termtype}` to nothing when
+                // the terminal does not name itself, so the value is missing.
+                let named = arguments
+                    .get(index + 1)
+                    .filter(|value| !value.starts_with("--"));
+                index += 1 + usize::from(named.is_some());
+                options.client_termtype = Some(named.cloned().unwrap_or_default());
             }
             "--source-socket" => {
                 options.source_socket = Some(value(arguments, &mut index, argument)?.to_owned());
