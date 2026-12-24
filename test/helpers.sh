@@ -5,10 +5,18 @@
 # temp directory management, and a summary reporter.
 #
 # Usage:
-#   . "./test/helpers.sh"
+#   . "./test/helpers.sh" || exit 1
 #   _assert_eq "description" "expected" "actual"
 #   ...
 #   _test_summary  # prints results, exits 0 or 1
+
+# The tmux version rule, also sourced on its own by test/termnav-test. It finds
+# its neighbors by its own path, so give it an absolute one: this file changes
+# the directory below.
+_test_helpers_dir=$(CDPATH='' cd -- "${BASH_SOURCE[0]%/*}" && pwd -P) || exit 1
+# shellcheck source=tmux-version.sh
+. "$_test_helpers_dir/tmux-version.sh" || exit 1
+unset _test_helpers_dir
 
 PASS=0
 FAIL=0
@@ -241,6 +249,9 @@ if [[ -z ${TERMNAV_TEST_NVIM_BINARY:-} ]]; then
   fi
 fi
 if [[ -n $TERMNAV_TEST_NVIM_BINARY ]]; then
+  if [[ $TERMNAV_TEST_NVIM_BINARY == */* && $TERMNAV_TEST_NVIM_BINARY != /* ]]; then
+    TERMNAV_TEST_NVIM_BINARY="$PWD/$TERMNAV_TEST_NVIM_BINARY"
+  fi
   export TERMNAV_TEST_NVIM_BINARY
   PATH="$(dirname -- "$TERMNAV_TEST_NVIM_BINARY"):$PATH"
   export PATH
@@ -283,6 +294,22 @@ unset \
 # exercise the fallback install their own stub.
 export BROWSER=false
 
+# An empty fixture path (`cd "$repo"`, `git -C "$repo"`) means the current
+# directory. Were that the checkout, a fixture's `git config` or `git worktree`
+# would change it. So every suite starts in an empty directory where Git finds
+# no repository, also when TMPDIR lies inside of one. A Git hook's own settings
+# would outrank that directory.
+unset \
+  GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_PREFIX GIT_NAMESPACE \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+if ! mkdir "$_TEST_TMP_ROOT/start" || ! cd "$_TEST_TMP_ROOT/start"; then
+  echo "failed to enter the test start directory" >&2
+  exit 1
+fi
+unset OLDPWD
+export GIT_CEILING_DIRECTORIES="$_TEST_TMP_ROOT:${_TEST_TMP_ROOT%/*}"
+
 # Git and subprocesses launched by a test share the same isolation boundary.
 # An ordinary file is intentional: tests may safely exercise global writes,
 # whereas /dev/null would turn those into unrelated failures.
@@ -303,8 +330,15 @@ _tmpdir() {
 }
 
 _cleanup() {
+  # Leave the start directory before it goes away.
+  cd /
   for d in "${CLEANUP_DIRS[@]+"${CLEANUP_DIRS[@]}"}"; do
-    rm -rf "$d"
+    # The shell of a closed pane, or a helper of some tool, may still write to
+    # its home here. Try again then: the suite itself has already finished.
+    rm -rf "$d" 2>/dev/null || {
+      sleep 0.2
+      rm -rf "$d" || true
+    }
   done
 }
 trap _cleanup EXIT
@@ -681,10 +715,6 @@ _require_compatible_libc() {
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
-
-# The tmux version rule, also sourced on its own by test/termnav-test.
-# shellcheck source=tmux-version.sh
-. "${BASH_SOURCE[0]%/*}/tmux-version.sh"
 
 _test_summary() {
   echo ""

@@ -8,7 +8,7 @@ TERMNAV_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pw
 TERMNAV_ROOT="$(cd -- "$TERMNAV_TEST_DIR/.." && pwd -P)"
 
 # shellcheck source=../helpers.sh
-. "$TERMNAV_TEST_DIR/helpers.sh"
+. "$TERMNAV_TEST_DIR/helpers.sh" || exit 1
 
 termnav=${TERMNAV_TEST_BINARY:-$TERMNAV_ROOT/target/release/termnav}
 

@@ -161,6 +161,12 @@ local function socket_path()
   error("cannot create a Neovim socket within the platform path limit")
 end
 
+-- The rename alone keeps readers from seeing half a record. Do not flush the
+-- file to disk as well: this runs each time a buffer, window, or terminal gets
+-- focus, and the editor waits for it. macOS flushes the whole drive, several
+-- milliseconds per file, and a busy disk takes far longer. A record only names
+-- the socket of a running editor, so after a power failure it is worthless, and
+-- readers skip a file that came back empty.
 local function atomic_write(path, value)
   publish_counter = publish_counter + 1
   local temp = path .. ".tmp." .. owner_key .. "." .. tostring(publish_counter)
@@ -179,10 +185,6 @@ local function atomic_write(path, value)
   local written, write_error = uv.fs_write(fd, content, -1)
   if written ~= #content then
     abort("cannot write registry record: " .. tostring(write_error or "short write"))
-  end
-  local synced, sync_error = uv.fs_fsync(fd)
-  if not synced then
-    abort("cannot sync registry record: " .. tostring(sync_error))
   end
   local closed, close_error = uv.fs_close(fd)
   fd = nil

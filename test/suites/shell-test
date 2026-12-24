@@ -8,7 +8,7 @@ TERMNAV_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pw
 TERMNAV_ROOT="$(cd -- "$TERMNAV_TEST_DIR/.." && pwd -P)"
 
 # shellcheck source=../helpers.sh
-. "$TERMNAV_TEST_DIR/helpers.sh"
+. "$TERMNAV_TEST_DIR/helpers.sh" || exit 1
 
 file_links_lib="$TERMNAV_ROOT/lib/termnav/shell/file-links.sh"
 
@@ -759,8 +759,10 @@ fixture_snapshot() {
 fixture_clear() { BUFFER=; }
 zle -N fixture_snapshot
 zle -N fixture_clear
-bindkey '^X^D' fixture_snapshot
-bindkey '^X^U' fixture_clear
+# While a preview is drawn, the terminal and not ZLE takes the keys. It keeps
+# these for ZLE, but would act on a Ctrl-D or Ctrl-U itself.
+bindkey '^Xs' fixture_snapshot
+bindkey '^Xc' fixture_clear
 source "$SHELL_INTEGRATION"
 source "$SHELL_INTEGRATION"
 # Simulate plugins that bind widgets after the loader is sourced.
@@ -799,7 +801,7 @@ ZSH
   preview_snapshot() {
     local deadline=$((SECONDS + 5))
     rm -f "$preview_root/buffer"
-    preview_tmux send-keys -t "$pane" C-x C-d || return 1
+    preview_tmux send-keys -t "$pane" C-x s || return 1
     # The probe key runs after the paste widget, including any preview attempt.
     while ((SECONDS < deadline)); do
       [[ -f $preview_root/buffer ]] && return 0
@@ -846,19 +848,19 @@ ZSH
   : >"$preview_root/args"
   preview_mark "blocks:$image" || return 1
   for mark in 'ordinary text' "$image.bak" "$image"$'\nsecond line'; do
-    preview_tmux send-keys -t "$pane" C-x C-u || return 1
+    preview_tmux send-keys -t "$pane" C-x c || return 1
     preview_paste "$mark" || return 1
     _assert_eq "paste preview: leaves a non-matching mark alone" "blocks:$image" "$(read_preview_mark)"
   done
   _assert_eq "paste preview: does not render unrelated text" "" "$(<"$preview_root/args")"
 
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   preview_mark "unknown:$image" || return 1
   preview_paste "$image" || return 1
   _assert_eq "paste preview: leaves an invalid preview mode untouched" "unknown:$image" "$(read_preview_mark)"
   _assert_eq "paste preview: does not render an invalid mode" "" "$(<"$preview_root/args")"
 
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   preview_mark "blocks:$image" || return 1
   printf '%s\n' "sixel:$image" >"$preview_root/replace-mark"
   preview_paste "$image" || return 1
@@ -866,7 +868,7 @@ ZSH
   _assert_eq "paste preview: does not consume a concurrently replaced mark" "sixel:$image" "$(read_preview_mark)"
   _assert_eq "paste preview: does not render a concurrently replaced mark" "" "$(<"$preview_root/args")"
 
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   # shellcheck disable=SC2016 # The interactive zsh expands this variable.
   preview_send 'zle -A bracketed-paste fixture_saved; zle -N bracketed-paste fixture_plugin; source "$SHELL_INTEGRATION"; fixture_quote=yes; fixture_status=23; PS1="rewrapped> "' || return 1
   wait_preview_pane 'rewrapped>' || return 1
@@ -882,7 +884,7 @@ ZSH
   _assert_eq "paste preview: consumes the full literal mark" "" "$(read_preview_mark)"
 
   : >"$preview_root/args"
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   preview_send 'fixture_quote=no; fixture_complete=yes; PS1="completion> "' || return 1
   wait_preview_pane 'completion>' || return 1
   preview_mark 'blocks:/tmp/fixture-clip.png' || return 1
@@ -893,7 +895,7 @@ ZSH
     $'start\n</tmp/fixture-clip/>\n<>' "$(<"$preview_root/buffer")"
   _assert_contains "paste preview: still renders during pending completion" \
     '</tmp/fixture-clip.png>' "$(<"$preview_root/args")"
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   # shellcheck disable=SC2016 # The interactive zsh expands its own POSTEDIT.
   preview_send 'fixture_complete=no; fixture_report=yes; PS1="reporting> "; POSTEDIT=$fixture_postedit' || return 1
   wait_preview_pane 'reporting>' || return 1
@@ -902,11 +904,11 @@ ZSH
   wait_preview_pane $'PREVIEW-MARK\nreporting> /tmp/report-clip.png' || return 1
   _assert_contains "paste preview: preserves output from the chained widget" 'WIDGET-OUTPUT' "$result"
   _assert_contains "paste preview: retains the shell's POSTEDIT output" $'CUSTOM-POSTEDIT\nPREVIEW-MARK' "$result"
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   preview_send 'fixture_report=no; unset POSTEDIT' || return 1
 
   : >"$preview_root/args"
-  preview_tmux send-keys -t "$pane" C-x C-u || return 1
+  preview_tmux send-keys -t "$pane" C-x c || return 1
   preview_send 'if true; then' || return 1
   wait_preview_pane 'continued>' || return 1
   preview_mark "sixel:$image" || return 1

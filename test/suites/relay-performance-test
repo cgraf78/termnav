@@ -26,7 +26,7 @@ if [[ -z ${TERMNAV_TEST_BINARY:-} ]]; then
 fi
 
 # shellcheck source=../helpers.sh
-. "$test_dir/helpers.sh"
+. "$test_dir/helpers.sh" || exit 1
 
 # Use the resolved executable directly so measurements do not include the
 # shell adapter used for command-name lookup in other suites.

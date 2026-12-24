@@ -8,7 +8,7 @@ export NO_COLOR=1
 test_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 root="${test_dir%/test}"
 # shellcheck source=../helpers.sh
-. "$test_dir/helpers.sh"
+. "$test_dir/helpers.sh" || exit 1
 termnav=${TERMNAV_TEST_BINARY:-$root/target/release/termnav}
 module="$root/lib/termnav/wezterm/paste-image.lua"
 routes="$root/lib/termnav/wezterm/link-routes.lua"

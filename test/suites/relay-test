@@ -7,7 +7,7 @@ export NO_COLOR=1
 test_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 root="${test_dir%/test}"
 # shellcheck source=../helpers.sh
-. "$test_dir/helpers.sh"
+. "$test_dir/helpers.sh" || exit 1
 
 relay_adapter=$(_tmpdir)/termnav-relay
 _termnav_command_adapter "$relay_adapter" \
