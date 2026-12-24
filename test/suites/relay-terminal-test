@@ -44,6 +44,12 @@ _assert_contains "relay terminal: nested tmux handoff and parent bubble are exer
   "test_nested_commit_and_parent_bubble_use_one_terminal_barrier" "$output"
 _assert_contains "relay terminal: three nested tmux levels share one barrier" \
   "test_three_tmux_levels_prepare_before_one_terminal_barrier" "$output"
+_assert_contains "relay terminal: a late reply unblocks every tmux level" \
+  "test_late_reply_unblocks_every_tmux_level" "$output"
+_assert_contains "relay terminal: a key that was reported as failed never acts" \
+  "test_key_that_was_reported_as_failed_never_acts" "$output"
+_assert_contains "relay terminal: a late reply is never typed into a shell" \
+  "test_late_reply_is_not_typed_into_a_shell" "$output"
 _assert_contains "relay terminal: mixed Rust/Python paths commit both ways" \
   "test_mixed_version_three_level_paths_commit_in_both_directions" "$output"
 _assert_contains "relay terminal: mixed lost prepare replies abort cleanly" \
