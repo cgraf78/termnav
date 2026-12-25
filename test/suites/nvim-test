@@ -880,8 +880,8 @@ expected="$(printf '1\n1\n%s\nrwx------\nrwx------\nrwx------\nrwx------\nrwx---
 _assert_eq "setup: publishes private atomic owner-scoped registry records" \
   "$expected" "$result"
 
-# The editor waits for each of these publications. Flushing a record to disk
-# would make every change of buffer or window as slow as the disk is.
+# Focus changes publish in the background. Flushing a record to disk would make
+# the next one as late as the disk is slow.
 NVIM_TMUX_OPEN_FOCUS=$(_tmpdir)
 result=$(_nvim_lua "
   vim.env.HOME = nil
@@ -900,14 +900,193 @@ result=$(_nvim_lua "
   local previous = vim.fn.readfile(latest)
   for _, event in ipairs({ 'BufEnter', 'WinEnter', 'TermEnter', 'FocusGained' }) do
     vim.api.nvim_exec_autocmds(event, {})
-    local record = vim.fn.readfile(latest)
-    print(event .. ' ' .. tostring(#record == 4 and record[2] > previous[2]))
+    local record
+    local published = vim.wait(5000, function()
+      record = vim.fn.readfile(latest)
+      return #record == 4 and record[2] > previous[2]
+    end, 5)
+    print(event .. ' ' .. tostring(published))
     previous = record
   end
   print('flushes ' .. flushes)
 ")
-_assert_eq "setup: a focus change publishes again without waiting for the disk" \
+_assert_eq "setup: a focus change publishes again without a flush" \
   "$(printf 'BufEnter true\nWinEnter true\nTermEnter true\nFocusGained true\nflushes 0')" "$result"
+
+# Load the opener on a filesystem that takes 200 ms to create a file, as Btrfs
+# can while it commits. SLOW_FS delays only calls that do not hold the editor,
+# and counts the others in `blocking`.
+# shellcheck disable=SC2016 # Lua text.
+SLOW_FS='
+  local uv = vim.uv or vim.loop
+  local open, blocking, opened = uv.fs_open, 0, 0
+  local function slow_down()
+    uv.fs_open = function(path, flags, mode, done)
+      if not done then
+        blocking = blocking + 1
+        return open(path, flags, mode)
+      end
+      opened = opened + 1
+      local timer = uv.new_timer()
+      return timer:start(200, 0, function()
+        timer:close()
+        open(path, flags, mode, done)
+      end)
+    end
+  end
+'
+NVIM_TMUX_OPEN_SLOW=$(_tmpdir)
+result=$(_nvim_lua "
+  vim.env.HOME = nil
+  vim.env.XDG_STATE_HOME = '$NVIM_TMUX_OPEN_SLOW'
+  $SLOW_FS
+  local opener = dofile('$opener_module')
+  opener.setup()
+  slow_down()
+  local registry = '$NVIM_TMUX_OPEN_SLOW/nvim-tmux-open/registry'
+  for _, event in ipairs({ 'BufEnter', 'WinEnter', 'BufEnter' }) do
+    vim.api.nvim_exec_autocmds(event, {})
+  end
+  local before_last = string.format('%020.0f', uv.hrtime())
+  vim.api.nvim_exec_autocmds('WinEnter', {})
+  print('blocking ' .. blocking)
+  local files = { registry .. '/current/latest' }
+  vim.list_extend(files, vim.fn.glob(registry .. '/current/owners/*', false, true))
+  vim.list_extend(files, vim.fn.glob(registry .. '/panes/*/latest', false, true))
+  vim.list_extend(files, vim.fn.glob(registry .. '/panes/*/owners/*', false, true))
+  local current = 0
+  vim.wait(10000, function()
+    current = 0
+    for _, file in ipairs(files) do
+      local record = vim.fn.readfile(file)
+      current = current + ((#record == 4 and record[2] > before_last) and 1 or 0)
+    end
+    return current == 4
+  end, 20)
+  print('last event in ' .. current .. ' of ' .. #files)
+  -- One set for the first event and one for the last; none may follow.
+  vim.wait(500, function() return false end)
+  print('files created ' .. opened)
+  print('temporary ' .. #vim.fn.glob(registry .. '/**/*.tmp.*', false, true))
+")
+_assert_eq "setup: focus changes on a slow disk do not wait and end with the last one" \
+  "$(printf 'blocking 0\nlast event in 4 of 4\nfiles created 8\ntemporary 0')" "$result"
+
+# Quit when the first temporary file exists but Neovim does not know it yet. A
+# reader must not choose this editor while it waits for that answer.
+NVIM_TMUX_OPEN_QUIT=$(_tmpdir)
+result=$(_nvim_lua "
+  vim.env.HOME = nil
+  vim.env.XDG_STATE_HOME = '$NVIM_TMUX_OPEN_QUIT'
+  local uv = vim.uv or vim.loop
+  local registry = '$NVIM_TMUX_OPEN_QUIT/nvim-tmux-open/registry'
+  local opener = dofile('$opener_module')
+  opener.setup()
+  local open, rename = uv.fs_open, uv.fs_rename
+  local opened, renamed, marker = 0, 0, 'no late answer'
+  uv.fs_open = function(path, flags, mode, done)
+    opened = opened + 1
+    return open(path, flags, mode, function(...)
+      local answer = { ... }
+      local timer = uv.new_timer()
+      timer:start(200, 0, function()
+        timer:close()
+        local scan = uv.fs_scandir(registry .. '/owners')
+        marker = scan and uv.fs_scandir_next(scan) and 'present' or 'gone'
+        done(unpack(answer))
+      end)
+    end)
+  end
+  uv.fs_rename = function(...)
+    renamed = renamed + 1
+    return rename(...)
+  end
+  vim.api.nvim_create_autocmd('VimLeave', {
+    callback = function()
+      io.stdout:write(('marker %s, %d opened, %d renamed'):format(marker, opened, renamed))
+      io.stdout:write(', open ' .. tostring((pcall(opener.open, 'late'))))
+    end,
+  })
+  vim.api.nvim_exec_autocmds('BufEnter', {})
+  vim.wait(5000, function()
+    return #vim.fn.glob(registry .. '/**/*.tmp.*', false, true) == 1
+  end, 1)
+")
+_assert_eq "setup: an editor that quits during a write is no target any more" \
+  "marker gone, 1 opened, 0 renamed, open false" "$result"
+
+# `latest` stays, as after every exit; its owner marker is gone.
+_registry_files() {
+  (cd "$1/nvim-tmux-open/registry" && find . -type f | sed 's#panes/[^/]*/#panes/KEY/#' | LC_ALL=C sort)
+}
+only_latest=$(printf './current/latest\n./panes/KEY/latest')
+_assert_eq "setup: quitting during a write leaves no record behind" \
+  "$only_latest" "$(_registry_files "$NVIM_TMUX_OPEN_QUIT")"
+
+# A config reload runs setup again in the same editor, here during a write.
+NVIM_TMUX_OPEN_AGAIN=$(_tmpdir)
+result=$(_nvim_lua "
+  vim.env.HOME = nil
+  vim.env.XDG_STATE_HOME = '$NVIM_TMUX_OPEN_AGAIN'
+  $SLOW_FS
+  local opener = dofile('$opener_module')
+  opener.setup()
+  slow_down()
+  vim.api.nvim_exec_autocmds('BufEnter', {})
+  local again = string.format('%020.0f', uv.hrtime())
+  print(opener.setup())
+  vim.wait(500, function() return false end)
+  -- The interrupted write was at the first file, the record of the pane.
+  local pane = '$NVIM_TMUX_OPEN_AGAIN/nvim-tmux-open/registry/panes/*/owners/*'
+  print(vim.fn.readfile(vim.fn.glob(pane))[2] > again)
+  vim.api.nvim_exec_autocmds('BufEnter', {})
+")
+_assert_eq "setup: a second setup during a write keeps its newer records" \
+  "$(printf 'true\ntrue')" "$result"
+_assert_eq "setup: quitting after a second setup leaves no record behind" \
+  "$only_latest" "$(_registry_files "$NVIM_TMUX_OPEN_AGAIN")"
+
+# Each step can fail. The real error comes from the operating system.
+for step in open write rename; do
+  NVIM_TMUX_OPEN_LATE_FAILURE=$(_tmpdir)
+  result=$(_nvim_lua "
+    vim.env.HOME = nil
+    vim.env.XDG_STATE_HOME = '$NVIM_TMUX_OPEN_LATE_FAILURE'
+    local uv = vim.uv or vim.loop
+    local registry = '$NVIM_TMUX_OPEN_LATE_FAILURE/nvim-tmux-open/registry'
+    local latest = registry .. '/current/latest'
+    local messages, descriptors = {}, 0
+    vim.notify = function(message) messages[#messages + 1] = message end
+    dofile('$opener_module').setup()
+    local previous = vim.fn.readfile(latest)[2]
+    local real = { open = uv.fs_open, close = uv.fs_close, ['$step'] = uv.fs_$step }
+    uv.fs_open = function(path, flags, mode, done)
+      return real.open(path, flags, mode, function(err, fd)
+        descriptors = descriptors + (fd and 1 or 0)
+        done(err, fd)
+      end)
+    end
+    uv.fs_close = function(...)
+      descriptors = descriptors - 1
+      return real.close(...)
+    end
+    local working = uv.fs_$step
+    uv.fs_$step = function(first, ...)
+      uv.fs_$step = working
+      return working(type(first) == 'number' and 999999 or first .. '/missing/', ...)
+    end
+    vim.api.nvim_exec_autocmds('BufEnter', {})
+    vim.wait(5000, function() return #messages > 0 end, 5)
+    print(#messages .. ' ' .. tostring((messages[1] or ''):find('^nvim%-tmux%-open: cannot %l+ registry record: E%u+') ~= nil))
+    print('temporary ' .. #vim.fn.glob(registry .. '/**/*.tmp.*', false, true))
+    vim.api.nvim_exec_autocmds('BufEnter', {})
+    print(tostring(vim.wait(5000, function()
+      return vim.fn.readfile(latest)[2] > previous
+    end, 5)) .. ' ' .. #messages .. ', open files ' .. descriptors)
+  ")
+  _assert_eq "setup: a failed background $step is reported and the next write works" \
+    "$(printf '1 true\ntemporary 0\ntrue 1, open files 0')" "$result"
+done
 
 NVIM_TMUX_OPEN_COMMA=$(_tmpdir)
 for server_pid in 101 202; do

@@ -969,7 +969,10 @@ atomically with owner-only permissions and are scoped to the tmux server,
 pane, and Neovim process so concurrent editors cannot replace or remove one
 another's registrations. Each scope's atomic `latest` record is a complete
 ordering point, while a final versioned per-process commit record keeps partial
-initial publications undiscoverable. Long encoded pane identities are split
+initial publications undiscoverable. The first registration finishes before
+setup returns. Later focus changes are written in the background, so changing
+focus does not wait for the disk; a record can lag behind it for a moment, and
+the last change wins. Long encoded pane identities are split
 across bounded path components without losing identity information.
 When Neovim does not already expose a record-safe RPC address,
 Termnav creates its socket in the first candidate whose socket path is at

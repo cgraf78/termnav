@@ -162,14 +162,17 @@ local function socket_path()
 end
 
 -- The rename alone keeps readers from seeing half a record. Do not flush the
--- file to disk as well: this runs each time a buffer, window, or terminal gets
--- focus, and the editor waits for it. macOS flushes the whole drive, several
--- milliseconds per file, and a busy disk takes far longer. A record only names
--- the socket of a running editor, so after a power failure it is worthless, and
--- readers skip a file that came back empty.
-local function atomic_write(path, value)
+-- file to disk as well: macOS flushes the whole drive, several milliseconds per
+-- file, and a busy disk takes far longer. A record only names the socket of a
+-- running editor, so after a power failure it is worthless, and readers skip a
+-- file that came back empty.
+local function temporary_path(path)
   publish_counter = publish_counter + 1
-  local temp = path .. ".tmp." .. owner_key .. "." .. tostring(publish_counter)
+  return path .. ".tmp." .. owner_key .. "." .. tostring(publish_counter)
+end
+
+local function atomic_write(path, value)
+  local temp = temporary_path(path)
   local fd, open_error = uv.fs_open(temp, "wx", 384)
   if not fd then
     error("cannot create registry record: " .. tostring(open_error))
@@ -196,6 +199,105 @@ local function atomic_write(path, value)
   if not renamed then
     pcall(uv.fs_unlink, temp)
     error("cannot publish registry record: " .. tostring(rename_error))
+  end
+end
+
+-- Opening a picker gives focus to three windows or buffers. The editor must not
+-- wait for that many new files: on Btrfs, creating one waits while the
+-- filesystem commits, sometimes for half a second. One set of records is written
+-- at a time, so an older one never replaces a newer one. Focus changes in the
+-- meantime need only one more set, with the last record. A second `setup` shares
+-- this state, because it writes the same files.
+local writer = { next = nil, writing = false, stopped = false }
+
+-- The same without making the editor wait: Neovim's worker threads do each step,
+-- and `done` gets an error message or nil. It runs in a fast context.
+local function atomic_write_in_background(path, value, done)
+  local temp = temporary_path(path)
+  local content = value .. "\n"
+
+  -- Without a request no callback comes.
+  local function start(request, start_error)
+    if not request then
+      done("cannot write registry record: " .. tostring(start_error))
+    end
+  end
+
+  local function discard(message)
+    start(uv.fs_unlink(temp, function()
+      done(message)
+    end))
+  end
+
+  start(uv.fs_open(temp, "wx", 384, function(open_error, fd)
+    if not fd then
+      done("cannot create registry record: " .. tostring(open_error))
+      return
+    end
+    start(uv.fs_write(fd, content, -1, function(write_error, written)
+      start(uv.fs_close(fd, function(close_error)
+        if written ~= #content then
+          discard("cannot write registry record: " .. tostring(write_error or "short write"))
+        elseif close_error then
+          discard("cannot close registry record: " .. tostring(close_error))
+        elseif writer.stopped then
+          discard()
+        else
+          start(uv.fs_rename(temp, path, function(rename_error)
+            if rename_error then
+              discard("cannot publish registry record: " .. tostring(rename_error))
+            else
+              done()
+            end
+          end))
+        end
+      end))
+    end))
+  end))
+end
+
+local function write_next()
+  local set = writer.next
+  writer.next = nil
+  writer.writing = set ~= nil and not writer.stopped
+  if not writer.writing then
+    return
+  end
+
+  local function write_target(index)
+    if writer.stopped or not set.targets[index] then
+      write_next()
+      return
+    end
+    atomic_write_in_background(set.targets[index], set.record, function(message)
+      if message then
+        vim.schedule(function()
+          vim.notify("nvim-tmux-open: " .. message, vim.log.levels.ERROR)
+        end)
+        write_next()
+      else
+        write_target(index + 1)
+      end
+    end)
+  end
+  write_target(1)
+end
+
+local function write_in_background(targets, record)
+  writer.next = { targets = targets, record = record }
+  if not writer.writing then
+    write_next()
+  end
+end
+
+-- Stop, and let the step end that a worker thread has begun: it would bring a
+-- record back after its removal, or put an old one in the place of a new one.
+local function stop_writing()
+  writer.stopped = true
+  if writer.writing then
+    vim.wait(1000, function()
+      return not writer.writing
+    end, 1, true)
   end
 end
 
@@ -435,6 +537,11 @@ function M.open_now(path, line, col, base_cwd, source)
 end
 
 function M.open(path, line, col, base_cwd, source)
+  -- Quitting can wait for a record. The caller must learn that this editor will
+  -- not show the file any more.
+  if vim.v.exiting ~= vim.NIL then
+    error("Neovim is exiting")
+  end
   vim.schedule(function()
     local ok, err = pcall(M.open_now, path, line, col, base_cwd, source)
     if not ok then
@@ -472,16 +579,20 @@ function M.setup()
   ensure_private_dir(pane_owners_dir)
   ensure_private_dir(current_owners_dir)
 
+  -- Each complete latest record is its scope's data linearization point. It
+  -- carries the full socket record; the separate owner marker below proves that
+  -- the publisher committed its initial record set.
+  local targets = { pane_record, current_record, pane_latest, current_latest }
+
   local function publish()
-    local address = M.server()
-    local record = publication_record(address)
-    atomic_write(pane_record, record)
-    atomic_write(current_record, record)
-    -- Each complete latest record is its scope's data linearization point. It
-    -- carries the full socket record; the separate owner marker below proves
-    -- that the publisher committed its initial record set.
-    atomic_write(pane_latest, record)
-    atomic_write(current_latest, record)
+    local record = publication_record(M.server())
+    for _, target in ipairs(targets) do
+      atomic_write(target, record)
+    end
+  end
+
+  local function publish_in_background()
+    write_in_background(targets, publication_record(M.server()))
   end
 
   local function cleanup()
@@ -489,6 +600,7 @@ function M.setup()
     -- every record against this marker, so an exiting instance becomes
     -- ineligible immediately instead of remaining selectable during teardown.
     vim.fn.delete(owner_record)
+    stop_writing()
     vim.fn.delete(pane_record)
     vim.fn.delete(current_record)
     stop_owned_server()
@@ -503,7 +615,7 @@ function M.setup()
     "WinEnter",
   }, {
     group = group,
-    callback = publish,
+    callback = publish_in_background,
   })
 
   vim.api.nvim_create_autocmd("VimLeavePre", {
@@ -511,6 +623,8 @@ function M.setup()
     callback = cleanup,
   })
 
+  stop_writing()
+  writer.stopped = false
   local published, publish_error = pcall(publish)
   if published then
     -- The owner marker is the initial publication's commit point. Writing it
