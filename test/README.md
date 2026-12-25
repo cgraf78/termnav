@@ -64,6 +64,8 @@ Suite ownership follows the integration boundary:
   harness also proves that tmux servers and relays are stopped on every exit
   path, including servers that ignore `kill-server` and a harness killed
   outright.
+  Each test runs in a process of its own, up to four at once, because most of
+  the time goes into sitting out Termnav's own time limits.
 - `shell-test` covers direct and attached-client file-link classification plus
   shell-published tmux routing context.
 - `test-isolation-test` verifies that the harness cannot consume live user

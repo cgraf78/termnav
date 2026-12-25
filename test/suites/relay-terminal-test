@@ -40,6 +40,15 @@ if [[ $output == *"platform forbids reopening the synthetic tmux client PTY"* ]]
   exit 0
 fi
 _assert_exit "relay terminal: real tmux/PTY integration passes" 0 "$rc"
+# Each test runs by name in a process of its own; one that is not found must not
+# count as passed.
+missing_rc=0
+missing=$(python3 "$test_dir/support/relay-terminal.py" --relay "$relay_adapter" \
+  --python-relay "$relay_adapter" --termnav "$relay_adapter" \
+  --test test_that_does_not_exist 2>&1) || missing_rc=$?
+_assert_exit "relay terminal: a missing test fails" 1 "$missing_rc"
+_assert_contains "relay terminal: a missing test is named" \
+  "test_that_does_not_exist" "$missing"
 _assert_contains "relay terminal: all five DECRQM states are exercised" \
   "test_all_decrqm_states_commit_pane_navigation" "$output"
 _assert_contains "relay terminal: nested tmux handoff and parent bubble are exercised" \
