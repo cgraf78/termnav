@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import dataclasses
 import json
 import os
@@ -37,6 +38,20 @@ TEARDOWN_GRACE = 1.0
 OWNED_MANIFEST = "owned-processes.jsonl"
 REAPER_FLAG = "--reap-on-eof"
 FIXTURE_FLAG = "--hold-fixture"
+TEST_FLAG = "--test"
+# The tests mostly wait, and each harness owns its tmux servers, so several run
+# at once. Few enough that a machine with two or three cores still meets the
+# deadlines above.
+TEST_JOBS = 4
+# Far beyond the slowest test, so that only a test that hangs reaches it.
+TEST_LIMIT = 180.0
+# These sit out Termnav's own time limits, for up to 15 seconds each. Starting
+# them first keeps one of them from running alone at the end.
+WAITING_TESTS = (
+    "test_late_reply_unblocks_every_tmux_level",
+    "test_late_reply_is_not_typed_into_a_shell",
+    "test_key_that_was_reported_as_failed_never_acts",
+)
 
 
 def wait_for(getter, description: str, timeout: float = 4.0):
@@ -1769,8 +1784,10 @@ class RelayTerminalTest(unittest.TestCase):
             f"python3 -c {shlex.quote(application)}",
         )
         try:
+            # A run on a slow machine must not look like a tmux without support:
+            # that would skip the test without a failure.
             payload, forwarded = terminal.read_until_or(
-                COMMIT_QUERY, reply_path.exists, timeout=1.0
+                COMMIT_QUERY, reply_path.exists, timeout=4.0
             )
         except AssertionError:
             self.skipTest("tmux neither virtualizes nor forwards application DECRQM")
@@ -2198,6 +2215,66 @@ def hold_fixture(harness: RelayHarness) -> int:
     return 0
 
 
+def run_test(name: str) -> int:
+    """Run one test in this process."""
+    # A name that does not exist raises here instead of passing with no tests.
+    suite = unittest.TestSuite([RelayTerminalTest(name)])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    # Python 3.12.1 does not count a test that its decorator skips as run.
+    return 0 if result.wasSuccessful() and (result.testsRun or result.skipped) else 1
+
+
+def run_all() -> int:
+    """Run every test in a process of its own and print the results in order.
+
+    The processes stay in this one's process group, so that the suite's timeout
+    and Ctrl-C end them as well; their reapers then stop the tmux servers.
+    """
+    names = unittest.defaultTestLoader.getTestCaseNames(RelayTerminalTest)
+    started = time.monotonic()
+
+    def run(name: str) -> tuple[bool, str]:
+        """Return whether the test passed, and its output."""
+        try:
+            result = subprocess.run(
+                [sys.executable, __file__, *sys.argv[1:], TEST_FLAG, name],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=TEST_LIMIT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as expired:
+            output = (expired.stdout or b"").decode(errors="replace")
+            return False, f"{output}\n{name}: no result after {TEST_LIMIT:.0f}s\n"
+        output = result.stdout.decode(errors="replace")
+        # A process can also end early with status 0; only unittest's own summary
+        # shows that the test came to its end.
+        return result.returncode == 0 and "\nRan " in output, output
+
+    with concurrent.futures.ThreadPoolExecutor(TEST_JOBS) as pool:
+        # False sorts before True, so the waiting tests come first.
+        order = sorted(names, key=lambda name: name not in WAITING_TESTS)
+        running = {name: pool.submit(run, name) for name in order}
+        failed = []
+        try:
+            for name in names:
+                passed, output = running[name].result()
+                print(output, end="", flush=True)
+                if not passed:
+                    failed.append(name)
+        except BaseException:
+            # On Ctrl-C, leaving the pool would first start every waiting test.
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    elapsed = time.monotonic() - started
+    print(f"Ran {len(names)} tests in {elapsed:.1f}s, up to {TEST_JOBS} at once")
+    if failed or not names:
+        print(f"FAILED: {', '.join(failed) or 'found no tests'}")
+        return 1
+    return 0
+
+
 def main() -> int:
     # The reaper takes only its root: it must run without the test arguments
     # and never runs the suite.
@@ -2208,6 +2285,7 @@ def main() -> int:
     parser.add_argument("--python-relay", required=True)
     parser.add_argument("--termnav", required=True)
     parser.add_argument(FIXTURE_FLAG, action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(TEST_FLAG, help="run only this test, in this process")
     arguments, _ = parser.parse_known_args()
     if arguments.hold_fixture:
         return hold_fixture(
@@ -2216,9 +2294,7 @@ def main() -> int:
     RelayTerminalTest.relay = arguments.relay
     RelayTerminalTest.python_relay = arguments.python_relay
     RelayTerminalTest.termnav = arguments.termnav
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(RelayTerminalTest)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() else 1
+    return run_test(arguments.test) if arguments.test else run_all()
 
 
 if __name__ == "__main__":

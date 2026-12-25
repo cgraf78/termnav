@@ -161,7 +161,9 @@ done
 # CI's main platform matrix lint runs here. The separate compatibility jobs
 # reuse this runner without repeating the main matrix's ShellCheck work.
 if [[ "${TERMNAV_SKIP_SHELLCHECK:-0}" != 1 ]]; then
-  shellcheck -x -P SCRIPTDIR \
+  # One ShellCheck uses one core, for half a minute on macOS. It judges every
+  # file by itself, so a few files each for three of them give the same result.
+  printf '%s\0' \
     "${shellcheck_runtime_files[@]}" \
     "${example_shell_files[@]}" \
     "${tooling_shell_files[@]}" \
@@ -169,7 +171,8 @@ if [[ "${TERMNAV_SKIP_SHELLCHECK:-0}" != 1 ]]; then
     "$test_dir/clean-env.sh" \
     "$test_dir/helpers.sh" \
     "$test_dir/tmux-version.sh" \
-    "$test_dir"/suites/*-test
+    "$test_dir"/suites/*-test |
+    xargs -0 -n 4 -P 3 shellcheck -x -P SCRIPTDIR
 fi
 
 # Settle tmux once for every suite. TERMNAV_REQUIRE_TMUX=1, which CI sets
