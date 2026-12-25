@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # test-isolation-test — proves integration tests cannot reach live terminal state.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -o pipefail
 export NO_COLOR=1
 
@@ -81,6 +83,46 @@ for suite in "$TERMNAV_TEST_DIR"/suites/*-test; do
   [[ $loads == *' || exit 1' ]] || unguarded+=" ${suite##*/}"
 done
 _assert_eq "test isolation: every suite stops when its helper does not load" "" "$unguarded"
+
+# A credential of the caller must not reach a test: not as a variable, not as
+# the name of a file, not inside an exported function, and not under a name
+# that Bash cannot unset. A mark inherited from another process proves nothing.
+planted="planted-value-that-no-test-may-see"
+probe=$(_tmpdir)/probe
+cat >"$probe" <<SUITE
+#!/usr/bin/env bash
+. "$TERMNAV_TEST_DIR/clean-env.sh" || exit 1
+printf 'arguments:%s\n' "\$*"
+export -p
+declare -f
+env
+bash -c 'env; declare -f'
+SUITE
+chmod +x "$probe"
+seen=$(
+  # shellcheck disable=SC2317,SC2329 # reaches the probe through the environment
+  planted_function() { : planted-value-that-no-test-may-see; }
+  export -f planted_function
+  env -u BASH_ENV -u ENV "GH_TOKEN=$planted" "FAKE_API_KEY=$planted" \
+    "FAKE_TOKEN_FILE=/$planted" "UNLISTED=$planted" "odd.token=$planted" \
+    "TEST_ENV_CLEAN_PID=1" "$probe" one "two  three" 2>&1
+) || seen="probe failed: $seen"
+# Names only: outside this test the values could be real.
+_assert_eq "test isolation: a suite sees no credential of its caller" "" \
+  "$(grep -F "$planted" <<<"$seen" | cut -d= -f1)"
+_assert_eq "test isolation: a clean start keeps the arguments" \
+  "arguments:one two  three" "${seen%%$'\n'*}"
+case "$seen" in
+  *TEST_ENV_CLEAN_PID*) _fail "test isolation: a clean start removes its mark" ;;
+  *PATH=*) _pass "test isolation: a clean start keeps the listed variables" ;;
+  *) _fail "test isolation: a clean start keeps the listed variables" ;;
+esac
+unclean=""
+for suite in "$TERMNAV_TEST_DIR"/suites/*-test; do
+  # shellcheck disable=SC2016 # the text of the command, not its result
+  [[ $(awk '!/^#/ && !/^[[:space:]]*$/ { print; exit }' "$suite") == '. "$(dirname "$0")/../clean-env.sh" || exit 1' ]] || unclean+=" ${suite##*/}"
+done
+_assert_eq "test isolation: every suite starts with the listed variables only" "" "$unclean"
 
 # A fixture that lost its path means the current directory. Start a suite in a
 # repository, with its temporary files below that repository too, and let it

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # nvim-launcher-test — checks safe reuse of an existing tmux Neovim pane.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -o pipefail
 export NO_COLOR=1
 

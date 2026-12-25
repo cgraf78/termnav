@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # tmux-focus-test - real tmux coverage for hierarchical leaf-focus ownership.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -euo pipefail
 export NO_COLOR=1
 

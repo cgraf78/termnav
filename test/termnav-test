@@ -166,6 +166,7 @@ if [[ "${TERMNAV_SKIP_SHELLCHECK:-0}" != 1 ]]; then
     "${example_shell_files[@]}" \
     "${tooling_shell_files[@]}" \
     "$test_dir/termnav-test" \
+    "$test_dir/clean-env.sh" \
     "$test_dir/helpers.sh" \
     "$test_dir/tmux-version.sh" \
     "$test_dir"/suites/*-test

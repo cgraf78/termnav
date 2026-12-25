@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # tmux-test — native tmux integration without historical executable facades.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -o pipefail
 export NO_COLOR=1
 

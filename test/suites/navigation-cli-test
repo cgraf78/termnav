@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # navigation-cli-test - public router surface and real local tmux behavior.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -euo pipefail
 export NO_COLOR=1
 

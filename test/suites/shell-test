@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # shell-test — checks reusable interactive-shell routing policy.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -o pipefail
 export NO_COLOR=1
 
