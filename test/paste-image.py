@@ -570,7 +570,7 @@ def composed_preview(harness: Harness, asset_root: Path) -> None:
 
         snapshot = home / "buffer"
         snapshot.unlink(missing_ok=True)
-        terminal.type(b"\x18\x04")
+        terminal.type(b"\x18s")
         deadline = time.monotonic() + 5
         while not snapshot.exists():
             assert time.monotonic() < deadline, (

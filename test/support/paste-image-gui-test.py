@@ -92,15 +92,34 @@ class ProcessCleanupTest(unittest.TestCase):
         )
         child.wait.assert_called_once_with(timeout=5)
 
+    def test_retries_denied_signal_during_leader_exit(self) -> None:
+        """Darwin denies the first signal too when the leader is already exiting."""
+        child = Mock(pid=42)
+        child.poll.side_effect = (None, None, None, 0, 0)
+        with (
+            patch("os.killpg", side_effect=PermissionError) as group,
+            patch("time.monotonic", side_effect=(0, 1)),
+            patch("time.sleep"),
+        ):
+            HARNESS["stop_process"](child)
+        self.assertEqual(
+            [call.args for call in group.call_args_list],
+            [(child.pid, signal.SIGTERM), (child.pid, 0), (child.pid, 0)],
+        )
+        child.wait.assert_called_once_with(timeout=5)
+
     def test_preserves_denied_signal_for_live_leader(self) -> None:
-        """A real signal denial for a live fixture still fails cleanup."""
+        """A denial that outlasts the shutdown deadline still fails cleanup."""
         child = Mock(pid=42)
         child.poll.return_value = None
         with (
-            patch("os.killpg", side_effect=PermissionError),
+            patch("os.killpg", side_effect=PermissionError) as group,
+            patch("time.monotonic", side_effect=(0, 6)),
+            patch("time.sleep"),
             self.assertRaises(PermissionError),
         ):
             HARNESS["stop_process"](child)
+        self.assertEqual(group.call_args.args, (child.pid, signal.SIGKILL))
 
     def test_escalates_for_descendant_after_leader_exits(self) -> None:
         """Waiting for the leader alone must not end cleanup."""

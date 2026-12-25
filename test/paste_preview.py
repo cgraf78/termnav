@@ -43,7 +43,11 @@ def sample_png() -> bytes:
 
 
 def write_zshrc(home: Path, asset_root: Path) -> None:
-    """Load the shipped widget and bind Ctrl-X Ctrl-D to snapshot the live buffer."""
+    """Load the shipped widget and bind Ctrl-X s to snapshot the live buffer.
+
+    While a preview is drawn, the terminal and not ZLE takes the keys. It keeps
+    these for ZLE, but would act on a Ctrl-D itself.
+    """
     loader = shlex.quote(str(asset_root / "share/termnav/shell.sh"))
     (home / ".zshrc").write_text(
         f"source {loader} || exit 1\n"
@@ -54,5 +58,5 @@ def write_zshrc(home: Path, asset_root: Path) -> None:
         '  command mv "$HOME/buffer.tmp" "$HOME/buffer"\n'
         "}\n"
         "zle -N preview_snapshot\n"
-        "bindkey '^X^D' preview_snapshot\n"
+        "bindkey '^Xs' preview_snapshot\n"
     )
