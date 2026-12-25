@@ -64,11 +64,13 @@ def signal_group(child: subprocess.Popen[bytes], sig: int) -> bool:
         return False
     except PermissionError:
         # Darwin can stop finding signalable group members before the leader
-        # becomes waitable. Keep probing within the shutdown deadline while
-        # the leader is still present, but report a denied real signal.
+        # becomes waitable. That denies the first real signal too when the
+        # leader is already exiting, as after a request to stop. Keep probing
+        # within the shutdown deadline while the leader is still present, and
+        # report the denial only if it outlasts that.
         if child.poll() is not None:
             return False
-        if sig != 0:
+        if sig == signal.SIGKILL:
             raise
     return True
 
@@ -488,7 +490,7 @@ def exercise(
                 assert not SIXEL_FRAME.search(stream()), "blocks mode sent sixel"
             wait_for_preview("the preview's colors in the WezTerm window", draws_preview)
             # Capture the editable value without submitting the command.
-            run([*tmux, "send-keys", "-t", pane, "C-x", "C-d"], env)
+            run([*tmux, "send-keys", "-t", pane, "C-x", "s"], env)
             buffer = server / "home" / "buffer"
             until("an editable buffer snapshot", buffer.is_file)
             assert buffer.read_text() == path, "expected one path in the editable buffer"
