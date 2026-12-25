@@ -61,6 +61,11 @@ only from release archives. User-facing contracts live in
 
 ## Test isolation
 
+- Every suite and every cargo test binary starts through `test/clean-env.sh`
+  with the variables listed there and no others. Add a new test switch to that
+  list by its exact name, never a prefix, and never a variable that holds or
+  names a credential. A Python harness started on its own can pass its caller's
+  environment on, so start it through its suite or `cargo test`.
 - `test/helpers.sh` relocates `HOME`, `XDG_*`, `TMPDIR`, and
   `XDG_RUNTIME_DIR`, and unsets `TMUX`, `TMUX_TMPDIR`, `ZDOTDIR`, `ENV`,
   `BASH_ENV`, `NVIM`, `SSH_*`, and WezTerm variables.

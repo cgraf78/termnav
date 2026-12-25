@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # vscode-adapter-test — portable contract checks for the bundled extension.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -o pipefail
 export NO_COLOR=1
 

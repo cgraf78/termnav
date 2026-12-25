@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # install-test - Termnav policy layered on the shared release installer.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -euo pipefail
 export NO_COLOR=1
 

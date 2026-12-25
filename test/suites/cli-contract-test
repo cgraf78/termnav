@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # cli-contract-test - black-box contract for the unified executable surface.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -euo pipefail
 export NO_COLOR=1
 

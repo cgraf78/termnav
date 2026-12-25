@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # examples-test - keep copyable Termnav integrations aligned with public APIs.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -o pipefail
 export NO_COLOR=1
 

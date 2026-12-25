@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # relay-performance-test - hot-path dispatch and calibrated startup checks.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -euo pipefail
 export NO_COLOR=1
 
@@ -12,9 +14,14 @@ candidate=${TERMNAV_TEST_BINARY:-$root/target/release/termnav}
 # the caller's state. rustup, however, normally discovers its installed
 # toolchains through HOME. Preserve that one explicit location before entering
 # isolation so the calibrated baseline can compile without weakening the rest
-# of the test sandbox.
+# of the test sandbox. The crates that cargo already has are in the same place:
+# without them the baseline build would download every one again, and the proxy
+# settings that a download can need do not reach a test.
 if [[ -z ${RUSTUP_HOME:-} && -d ${HOME:-}/.rustup ]]; then
   export RUSTUP_HOME="$HOME/.rustup"
+fi
+if [[ -z ${CARGO_HOME:-} && -d ${HOME:-}/.cargo ]]; then
+  export CARGO_HOME="$HOME/.cargo"
 fi
 
 echo "=== relay startup performance ==="

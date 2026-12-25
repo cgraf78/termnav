@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # process-contract-test - keep production navigation single-process by design.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -euo pipefail
 export NO_COLOR=1
 

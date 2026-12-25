@@ -2,6 +2,8 @@
 # paste-image-test - WezTerm paste-image module decisions and the receiver
 # through real private tmux servers.
 
+# shellcheck source=../clean-env.sh
+. "$(dirname "$0")/../clean-env.sh" || exit 1
 set -uo pipefail
 export NO_COLOR=1
 

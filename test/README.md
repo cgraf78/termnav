@@ -7,6 +7,10 @@ focused suites from `test/suites/`; each suite loads the shared helpers from
 `test/helpers.sh`, which give it its own temporary roots, and uses fixtures
 under `test/fixtures/`.
 
+Every suite and every cargo test binary starts through `test/clean-env.sh` with
+the variables listed there and no others, so that no test sees a credential of
+whoever runs it. A new switch for a test needs its exact name in that list.
+
 Suite ownership follows the integration boundary:
 
 - `ci-contract-test` keeps the repository's shared-workflow inputs and required
