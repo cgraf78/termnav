@@ -100,7 +100,7 @@ bash -c 'env; declare -f'
 SUITE
 chmod +x "$probe"
 seen=$(
-  # shellcheck disable=SC2329 # reaches the probe through the environment
+  # shellcheck disable=SC2317,SC2329 # reaches the probe through the environment
   planted_function() { : planted-value-that-no-test-may-see; }
   export -f planted_function
   env -u BASH_ENV -u ENV "GH_TOKEN=$planted" "FAKE_API_KEY=$planted" \
