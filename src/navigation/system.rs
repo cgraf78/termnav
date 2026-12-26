@@ -1064,6 +1064,8 @@ mod tests {
                     Err(error) => panic!("accept relay request: {error}"),
                 }
             };
+            // Darwin passes O_NONBLOCK on from the listener, unlike Linux.
+            stream.set_nonblocking(false).expect("blocking reads");
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .expect("read timeout");
