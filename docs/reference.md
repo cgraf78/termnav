@@ -716,6 +716,13 @@ same device and owns that lookup as `editor_tty_path()`: the controlling
 terminal when there is one, otherwise the stderr terminal, and that only while
 the TUI attached over the editor's stdio is present, so a UI attached over a
 socket (`--remote-ui`, or what remains after `:detach`) never redirects it.
+Inside tmux, its `observe()` asks tmux once per event for the pane's terminal, the
+client, and `TERMNAV_REMOTE_LINK_HOST`. The editor waits at most 100 ms for that; a
+slower answer is published when it arrives. `observe(variable, callback)` returns
+`nil` where nobody can be asked, or a table with `wait(ms)` and `cancel()`; its
+comment in `wezterm-vars.lua` has the details. Before Neovim 0.10, and with a
+`wezterm_vars` that has no `observe`, each value is asked for on its own, without
+a limit.
 `vscode-focus.lua` accepts `command`, `interval_ms`, `observed`, and `source`.
 Defaults are production implementations; collaborator overrides exist for
 embedding and deterministic tests. A partial `application` table is merged

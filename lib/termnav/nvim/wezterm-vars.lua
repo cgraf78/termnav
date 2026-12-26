@@ -86,6 +86,101 @@ local function tmux_client_termname()
   return output
 end
 
+local function is_nested(termname)
+  return termname:match("^tmux") ~= nil or termname:match("^screen") ~= nil
+end
+
+-- An editor inside a Ghostty Core terminal can inherit the variables of an unrelated tmux.
+local function tmux_is_foreign()
+  return vim.env.TERM_PROGRAM == "ghostty"
+    and (vim.env.HC_TERMINAL_ID ~= nil or vim.env.HC_TERMINAL_SOCKET ~= nil)
+end
+
+-- Ask tmux once for all that publishing needs. `callback` gets `{ nested, environment }`:
+-- whether the client is itself inside tmux, and the value of `variable` in tmux's global
+-- environment ("" if unset). It gets nil if tmux did not say. Pass the answer to `set()`
+-- as `batch.observed`.
+--
+-- Returns nil where the caller has to let `set()` ask: outside tmux, where that needs no
+-- program, and before Neovim 0.10. Otherwise `wait(ms)` waits for the answer, runs the
+-- callback, and returns whether it did; an answer that takes longer still comes later.
+-- `cancel()` ends the question without a callback. There is no other time limit, so
+-- whoever asks must cancel when the answer is of no use any more: the program would
+-- outlive the editor.
+function M.observe(variable, callback)
+  local pane = vim.env.TMUX_PANE
+  if not vim.system or not vim.env.TMUX or type(pane) ~= "string" or pane == "" then
+    return nil
+  end
+
+  local process, result
+  local finished = false
+  local function parse()
+    -- The status is that of `show-environment`, which fails for an unset variable.
+    local tty, termname, rest = (result.stdout or ""):match("^(%S+) (%S+)\r?\n(.*)$")
+    if not tty then
+      return nil
+    end
+    tty_path = tty
+    return {
+      nested = is_nested(termname),
+      environment = rest:match("^" .. vim.pesc(variable) .. "=(.-)%s*$") or "",
+    }
+  end
+  local function finish()
+    if not finished then
+      finished = true
+      callback(parse())
+    end
+  end
+  local function ended(completed)
+    result = completed
+    vim.schedule(finish)
+  end
+
+  -- It throws if there is no tmux.
+  local started = false
+  if not tmux_is_foreign() then
+    started, process = pcall(vim.system, {
+      "tmux",
+      "display-message",
+      "-t",
+      pane,
+      "-p",
+      "#{pane_tty} #{client_termname}",
+      ";",
+      "show-environment",
+      "-g",
+      variable,
+    }, { text = true }, ended)
+  end
+  if not started then
+    process = nil
+    ended({})
+  end
+
+  return {
+    wait = function(ms)
+      -- Only for this answer: keys and other events stay where they are.
+      vim.wait(ms, function()
+        return result ~= nil
+      end, 1, true)
+      if not result or finished then
+        return false
+      end
+      finish()
+      return true
+    end,
+    cancel = function()
+      finished = true
+      -- Its number may belong to another program once it has ended.
+      if process and not process:is_closing() then
+        process:kill("sigterm")
+      end
+    end,
+  }
+end
+
 local function tmux_client_is_nested(batch)
   local tmux = vim.env.TMUX
   local pane = vim.env.TMUX_PANE
@@ -110,7 +205,7 @@ local function tmux_client_is_nested(batch)
     return false, false
   end
 
-  local nested = termname:match("^tmux") ~= nil or termname:match("^screen") ~= nil
+  local nested = is_nested(termname)
   -- A batch exists only for one synchronous setup publish. Sharing a successful
   -- observation there avoids repeated subprocesses without carrying attachment
   -- topology across focus, detach, or resume boundaries.
@@ -231,11 +326,8 @@ local function tmux_passthrough(sequence)
 end
 
 function M.tty_path()
-  if
-    vim.env.TERM_PROGRAM == "ghostty"
-    and (vim.env.HC_TERMINAL_ID ~= nil or vim.env.HC_TERMINAL_SOCKET ~= nil)
-  then
-    -- Never write metadata into an unrelated tmux PTY inherited through Core.
+  if tmux_is_foreign() then
+    -- Never write metadata into its PTY.
     return nil
   end
   if not vim.env.TMUX then
@@ -257,8 +349,18 @@ function M.tty_path()
   return tty_path
 end
 
+-- Returns whether the value was written. `batch` is shared by the calls of one publication.
+-- With an answer of `observe()` in `batch.observed`, or false for none, this starts no
+-- program. Otherwise it asks tmux and waits.
 function M.set(name, value, batch)
   local uv = vim.uv or vim.loop
+  local observed
+  if type(batch) == "table" and vim.env.TMUX then
+    observed = batch.observed
+  end
+  if observed == false then
+    return false
+  end
   if uv and uv.hrtime() < stalled_until then
     return false
   end
@@ -270,7 +372,12 @@ function M.set(name, value, batch)
   local encoded = base64_encode(value or "")
   local osc = ("\027]1337;SetUserVar=%s=%s\007"):format(name, encoded)
   if vim.env.TMUX then
-    local nested, known = tmux_client_is_nested(batch)
+    local nested, known
+    if observed then
+      nested, known = observed.nested, true
+    else
+      nested, known = tmux_client_is_nested(batch)
+    end
     -- Without a client classification, the required passthrough depth is
     -- unknown. Report failure before writing so setup retries this variable.
     if not known then
