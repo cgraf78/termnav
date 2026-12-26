@@ -722,7 +722,9 @@ slower answer is published when it arrives. `observe(variable, callback)` return
 `nil` where nobody can be asked, or a table with `wait(ms)` and `cancel()`; its
 comment in `wezterm-vars.lua` has the details. Before Neovim 0.10, and with a
 `wezterm_vars` that has no `observe`, each value is asked for on its own, without
-a limit.
+a limit. Two editors in one tmux window share the terminal's variables, and the one
+that loses the focus can clear them last. So inside tmux an editor that can ask
+in this way publishes them again `publish_delay_ms` after it starts or gains the focus.
 `vscode-focus.lua` accepts `command`, `interval_ms`, `observed`, and `source`.
 Defaults are production implementations; collaborator overrides exist for
 embedding and deterministic tests. A partial `application` table is merged

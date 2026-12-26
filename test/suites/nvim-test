@@ -836,7 +836,7 @@ EOF
     local function answer(observed) asked[#asked].answer(observed) end
     vim.cmd.cd('/')
     local ctx = dofile('$setup_module').setup({
-      publish_delay_ms = -1,
+      publish_delay_ms = tonumber(vim.env.DELAY or -1),
       opener = { setup = function() end, server = function() return 'sock' end },
       navigation = { setup = function() end },
       vscode_focus = { focus = function() end, blur = function() end, dispose = function() end },
@@ -857,6 +857,49 @@ EOF
       event('BufEnter') say('enter')
       event('BufEnter') event('WinEnter') say('same')
       vim.cmd.cd('/dev') event('DirChanged') say('moved')")"
+  # The editor beside this one can clear the values after this one has published them.
+  _assert_eq "nvim setup: a while after it gains the focus, an editor publishes everything again" \
+    "$(printf 'gained: IS_NVIM=true:1 %s\nlater: true IS_NVIM=true:2 %s\nonce: ' "$rest" "${rest//:1/:2}")" \
+    "$(_setup_lua "
+      local function said(name) print(name .. ': ' .. table.concat(published, ' ')) published = {} end
+      wait_for(function() return #asked >= 2 end) event('FocusLost') published = {}
+      event('FocusGained') said('gained')
+      local before = #asked
+      quick = nil
+      local later = wait_for(function() return #asked > before end)
+      answer({ nested = true, environment = '' }) said('later: ' .. tostring(later))
+      vim.wait(100) said('once')" DELAY=20 | sed 's/later: true:/later: true/')"
+  _assert_eq "nvim setup: an editor publishes everything again after it starts" \
+    "$(printf 'true IS_NVIM=true:2 %s' "${rest//:1/:2}")" \
+    "$(_setup_lua "published, quick = {}, nil
+      io.write(tostring(wait_for(function() return #asked == 2 end)), ' ')
+      vim.wait(50)
+      answer({ nested = true, environment = '' }) print(table.concat(published, ' '))" DELAY=20)"
+  _assert_eq "nvim setup: publishing again does not ask beside an open question" "asked 1, then 0, cancelled true" \
+    "$(_setup_lua "wait_for(function() return #asked >= 2 end) event('FocusLost')
+      local before = #asked
+      quick = nil event('FocusGained')
+      local asking = #asked - before
+      vim.wait(200)
+      local later = #asked - before - asking
+      event('VimLeave')
+      print(('asked %d, then %d, cancelled %s'):format(asking, later, tostring(asked[before + 1].cancelled)))" DELAY=20)"
+  _assert_eq "nvim setup: outside tmux nothing is published again" "asked 0 published 0" \
+    "$(_setup_lua "wait_for(function() return #asked >= 2 end) event('FocusLost')
+      vim.env.TMUX = nil
+      event('FocusGained')
+      local before = #asked
+      published = {}
+      vim.wait(200)
+      print(('asked %d published %d'):format(#asked - before, #published))" DELAY=20)"
+  _assert_eq "nvim setup: without the focus, an editor does not publish again" "asked 0 published 0" \
+    "$(_setup_lua "
+      wait_for(function() return #asked >= 2 end)
+      event('FocusLost') event('FocusGained') event('FocusLost')
+      local before = #asked
+      published = {}
+      vim.wait(200)
+      print(('asked %d published %d'):format(#asked - before, #published))" DELAY=20)"
   _assert_eq "nvim setup: a change of the focus asks for the depth again" \
     "$(printf 'lost: 2 %s\ngained: 3 IS_NVIM=true:1 %s' "${gone//:1/:2}" "$rest")" \
     "$(_setup_lua "published = {}
