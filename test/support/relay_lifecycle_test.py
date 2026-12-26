@@ -580,7 +580,11 @@ esac
                 # next loop iteration starts before a late callback is retired.
                 def active_socket(relay_dir: pathlib.Path = relay_dir) -> pathlib.Path | None:
                     sockets = list(relay_dir.glob("relay-*.sock"))
-                    return sockets[0] if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None else None
+                    return (
+                        sockets[0]
+                        if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None
+                        else None
+                    )
 
                 wait_for(lambda: active_socket() is not None, "signalled SSH relay startup")
                 socket_path = active_socket()
@@ -639,7 +643,11 @@ exec sleep 300
 
         def active_socket() -> pathlib.Path | None:
             sockets = list(relay_dir.glob("relay-*.sock"))
-            return sockets[0] if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None else None
+            return (
+                sockets[0]
+                if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None
+                else None
+            )
 
         wait_for(active_socket, "ignoring SSH relay startup")
         socket_path = active_socket()
@@ -930,7 +938,11 @@ exit 7
 
         def active_socket() -> pathlib.Path | None:
             sockets = list(relay_dir.glob("relay-*.sock"))
-            return sockets[0] if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None else None
+            return (
+                sockets[0]
+                if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None
+                else None
+            )
 
         wait_for(lambda: active_socket() is not None, "SSH relay and fake client startup")
         socket_path = active_socket()
