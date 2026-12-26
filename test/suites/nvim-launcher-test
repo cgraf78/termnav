@@ -174,6 +174,23 @@ result=$(
 )
 _assert_eq "nvim launcher: leaked Herdr identity bypasses pane reuse" "fallback" "$result"
 
+for program in ghostty vscode; do
+  result=$(
+    TMUX='' TERM_PROGRAM="$program" HC_TERMINAL_ID=t1z HC_TERMINAL_SOCKET=/tmp/termnav-hc.sock \
+      NVIM_LAUNCHER_ALLOW_NONTTY=1 NVIM_LAUNCHER_ALLOW_NONSHELL_PARENT=1 \
+      TERMNAV_TEST_OPEN_LOG="$open_log" PATH="$case_bin:$PATH" \
+      bash --noprofile --norc -c '
+        source "$1"
+        if termnav_nvim_try_reuse src/app.lua; then echo reused; else echo fallback; fi
+      ' _ "$launcher_lib"
+  )
+  if [[ "$program" == ghostty ]]; then
+    _assert_eq "nvim launcher: Core terminal can reuse a scoped editor" "reused" "$result"
+  else
+    _assert_eq "nvim launcher: leaked Core identity bypasses pane reuse" "fallback" "$result"
+  fi
+done
+
 result=$(
   NVIM_LAUNCHER_FORCE_NEW=1 \
     NVIM_LAUNCHER_ALLOW_NONTTY=1 \

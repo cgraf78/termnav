@@ -132,7 +132,17 @@ local function default_terminal()
   return editor_tty_path and editor_tty_path() or nil
 end
 
+local function in_hc()
+  return vim.env.TERM_PROGRAM == "ghostty"
+    and (vim.env.HC_TERMINAL_ID ~= nil or vim.env.HC_TERMINAL_SOCKET ~= nil)
+end
+
 local function tmux_context()
+  -- Core can inherit the environment that started its server. A real inner
+  -- tmux sets TERM_PROGRAM=tmux, whereas inherited TMUX alone is stale here.
+  if in_hc() then
+    return nil
+  end
   local value = vim.env.TMUX or ""
   local socket = value:match("^(.*),%d+,%d+$")
   local pane = vim.env.TMUX_PANE or ""
@@ -145,7 +155,7 @@ end
 local function in_herdr()
   -- Herdr clears outer tmux identity when spawning a pane. A complete tmux
   -- identity here belongs to an inner tmux and keeps its existing routing.
-  return vim.env.HERDR_ENV == "1" and tmux_context() == nil
+  return vim.env.HERDR_ENV == "1" and tmux_context() == nil and not in_hc()
 end
 
 function M.new(options)
@@ -266,6 +276,11 @@ function M.new(options)
   end
 
   function ctx.route(action, direction)
+    if in_hc() then
+      -- Core's layout belongs to its attached frontend. Until it exposes
+      -- source-conditional focus, keep these native frontend gestures local.
+      return false
+    end
     local herdr = in_herdr()
     if herdr and action ~= "pane-select" then
       -- Herdr exposes pane focus, but an unscoped tab API can move another
@@ -346,6 +361,9 @@ function M.new(options)
 
     if in_herdr() then
       return ctx.route("pane-select", direction)
+    end
+    if in_hc() then
+      return false
     end
     if tmux_context() == nil then
       -- A direct SSH editor has no local tmux scope, but its inherited relay

@@ -1,0 +1,50 @@
+# Optional followcat/hc-tui profile for Herdr Core. Merge into a separate
+# client configuration; it uses the same native tab chords as herdr.toml.
+# termnav-hc-native-tabs-v1
+[keys]
+split_vertical = "prefix+%"
+split_horizontal = 'prefix+"'
+rename_tab = ["prefix+,", "prefix+shift+t"]
+detach = ["prefix+d", "prefix+q"]
+goto = "prefix+ctrl+a"
+new_worktree = "prefix+alt+g"
+open_worktree = "prefix+alt+o"
+previous_agent = "prefix+shift+left"
+next_agent = "prefix+shift+right"
+previous_tab = ["prefix+p", "ctrl+shift+tab"]
+next_tab = ["prefix+n", "ctrl+tab"]
+move_tab_previous = ["prefix+{", "alt+{"]
+move_tab_next = ["prefix+}", "alt+}"]
+
+# Core has no source-conditional directional focus RPC; retain the explicit
+# client-native prefix keys so bare Ctrl+h/j/k/l belong to the program.
+focus_pane_left = "prefix+h"
+focus_pane_down = "prefix+j"
+focus_pane_up = "prefix+k"
+focus_pane_right = "prefix+l"
+copy_mode = "prefix+["
+open_notification_target = "prefix+alt+n"
+
+[[keys.command]]
+key = "prefix+g"
+type = "popup"
+description = "Open a scratch shell"
+command = 'exec "${SHELL:-/bin/sh}" -l'
+width = "80%"
+height = "75%"
+persistent = false
+
+[[keys.command]]
+key = "prefix+shift+g"
+type = "popup"
+description = "Open lazygit"
+command = '''
+if command -v lazygit >/dev/null 2>&1; then
+    exec lazygit
+fi
+printf '%s\n' 'lazygit is not installed. Press Enter to close.'
+IFS= read -r _
+'''
+width = "90%"
+height = "90%"
+persistent = false

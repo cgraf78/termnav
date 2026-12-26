@@ -79,7 +79,11 @@ _termnav_nvim_parent_is_interactive_shell() {
 
 _termnav_nvim_should_reuse() {
   [[ "${NVIM_LAUNCHER_FORCE_NEW:-0}" != 1 ]] || return 1
-  [[ -n "${TMUX:-}" || "${TERM_PROGRAM:-}" == herdr ]] || return 1
+  if [[ "${TERM_PROGRAM:-}" == ghostty && -n ${HC_TERMINAL_ID+x}${HC_TERMINAL_SOCKET+x} ]]; then
+    [[ -n "${HC_TERMINAL_ID:-}" && "${HC_TERMINAL_SOCKET:-}" == /* ]] || return 1
+  else
+    [[ -n "${TMUX:-}" || "${TERM_PROGRAM:-}" == herdr ]] || return 1
+  fi
   [[ -t 0 || "${NVIM_LAUNCHER_ALLOW_NONTTY:-0}" == 1 ]] || return 1
   [[ "$#" -eq 1 ]] || return 1
 

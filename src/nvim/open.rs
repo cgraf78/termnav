@@ -82,7 +82,9 @@ pub fn open(mode: Mode, arguments: &[String]) -> io::Result<i32> {
             };
             let cwd = arguments.get(1).map(String::as_str).unwrap_or_default();
             let target = Target::cli(file);
-            let opened = if crate::navigation::herdr::in_pane() {
+            let opened = if crate::navigation::hc::in_pane() {
+                open_hc(&target, cwd, "cli")
+            } else if crate::navigation::herdr::in_pane() {
                 open_herdr(&target, cwd, "cli")
             } else {
                 current_window(&target, cwd, "cli")
@@ -314,6 +316,9 @@ fn open_link(
         LinkKind::File => Target::cli(input),
     };
     if source != "remote" {
+        if !explicit_tmux && crate::navigation::hc::in_pane() {
+            return if open_hc(&target, cwd, source) { 0 } else { 1 };
+        }
         // The tmux click path carries explicit identity. Its caller can
         // inherit a TERM_PROGRAM from the shell that started that server.
         if !explicit_tmux && crate::navigation::herdr::in_pane() {
@@ -440,11 +445,11 @@ fn state_directory() -> Option<PathBuf> {
 
 /// Connect once to the editor identified as foreground in the Herdr pane.
 /// Its scoped registration is only a candidate until we verify the peer.
-fn herdr_editor(pid: u32, pane: &str, herdr_socket: &Path) -> Option<(UnixStream, u32)> {
+fn scoped_editor(backend: &[u8], pid: u32, pane: &str, socket: &Path) -> Option<(UnixStream, u32)> {
     let registry = state_directory()?.join("registry");
     let scoped = registry.join("panes").join(registry_key([
-        b"herdr",
-        herdr_socket.as_os_str().as_encoded_bytes(),
+        backend,
+        socket.as_os_str().as_encoded_bytes(),
         pane.as_bytes(),
     ]));
     let mut seen = HashSet::new();
@@ -469,7 +474,26 @@ fn open_herdr(target: &Target, cwd: &str, source: &str) -> bool {
     let Some((pid, pane, path)) = crate::navigation::herdr::file_editor() else {
         return false;
     };
-    let Some((mut stream, _)) = herdr_editor(pid, &pane, &path) else {
+    open_scoped(b"herdr", pid, &pane, &path, target, cwd, source)
+}
+
+fn open_hc(target: &Target, cwd: &str, source: &str) -> bool {
+    let Some((pid, pane, path)) = crate::navigation::hc::file_editor() else {
+        return false;
+    };
+    open_scoped(b"hc", pid, &pane, &path, target, cwd, source)
+}
+
+fn open_scoped(
+    backend: &[u8],
+    pid: u32,
+    pane: &str,
+    path: &Path,
+    target: &Target,
+    cwd: &str,
+    source: &str,
+) -> bool {
+    let Some((mut stream, _)) = scoped_editor(backend, pid, pane, path) else {
         return false;
     };
     // Use this same attested connection instead of asking `nvim --server`
@@ -509,7 +533,7 @@ pub(crate) fn consult_herdr_tab(
     action: &str,
     direction: &str,
 ) -> Option<crate::navigation::Outcome> {
-    let (stream, peer) = herdr_editor(pid, pane, herdr_socket)?;
+    let (stream, peer) = scoped_editor(b"herdr", pid, pane, herdr_socket)?;
     // Send and receive on the attested socket, rather than reopening a
     // pathname that could now refer to a different peer.
     let deadline = Instant::now() + HERDR_TAB_RPC_BUDGET;

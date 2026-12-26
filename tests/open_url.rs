@@ -712,6 +712,27 @@ fn herdr_does_not_send_app_requests_to_a_leaked_outer_terminal() {
 }
 
 #[test]
+fn core_does_not_send_app_requests_to_a_leaked_outer_terminal() {
+    let fixture = Fixture::new(None);
+    let tty = fixture.tty.to_str().unwrap();
+    let output = run_outside_tmux(
+        &["open-url", "--tty", tty, URL],
+        "wezterm",
+        &[
+            "TERM_PROGRAM=ghostty",
+            "HC_TERMINAL_ID=t1",
+            "HC_TERMINAL_SOCKET=/nonexistent/core.sock",
+            "TMUX=/nonexistent,1,0",
+            "TMUX_PANE=%1",
+            "WEZTERM_PANE=3",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Ctrl-click"));
+    assert!(fixture.written().is_empty());
+}
+
+#[test]
 fn explicit_terminals_are_ignored_inside_tmux() {
     let fixture = Fixture::new(Some(&format!(
         "@1\\n0\\t1\\t@1\\t{WEZTERM}\\t%s\\txterm-256color\\t0"

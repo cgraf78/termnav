@@ -239,6 +239,11 @@ fn identify_client(client: &Client) -> Terminal {
 /// no attached tmux client or terminal device can be found, or when writing
 /// to it fails.
 pub fn request(url: &Url, terminal: Option<&Path>) -> Result<(), Undelivered> {
+    if crate::navigation::hc::in_pane() {
+        return Err(Undelivered::Declined(
+            "Herdr Core cannot relay an app's browser request; Ctrl-click the HTTP(S) link in hc-tui instead".to_owned(),
+        ));
+    }
     let term_program = std::env::var("TERM_PROGRAM").ok();
     if term_program.as_deref() == Some("herdr") {
         // A Herdr pane has no app-to-client browser action. Neither an

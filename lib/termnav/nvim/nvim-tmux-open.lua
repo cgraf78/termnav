@@ -77,6 +77,19 @@ end
 
 local function pane_key()
   local pane = vim.env.TMUX_PANE
+  local hc_socket, hc_pane = vim.env.HC_TERMINAL_SOCKET, vim.env.HC_TERMINAL_ID
+  if vim.env.TERM_PROGRAM == "ghostty" and (hc_socket ~= nil or hc_pane ~= nil) then
+    if
+      hc_socket
+      and hc_socket:match("^/")
+      and hc_pane
+      and hc_pane:match("^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$")
+    then
+      return registry_key("hc\0" .. hc_socket .. "\0" .. hc_pane)
+    end
+    -- Partial Core identity must not publish into a leaked outer tmux scope.
+    return registry_key("\0\0" .. tostring(vim.fn.getpid()))
+  end
   if pane and pane ~= "" then
     local socket, server_pid = tmux_identity()
     return registry_key(socket .. "\0" .. server_pid .. "\0" .. pane)

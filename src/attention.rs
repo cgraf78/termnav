@@ -299,6 +299,9 @@ pub(crate) fn relay(
     request: &Value,
     terminal: Option<&crate::relay::server::DirectTerminal>,
 ) -> Value {
+    if crate::navigation::hc::in_pane() {
+        return json!({"result":protocol::result::DECLINED});
+    }
     let Some(state) = State::parse(request) else {
         return json!({"result":protocol::result::ERROR});
     };

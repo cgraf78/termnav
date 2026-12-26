@@ -935,7 +935,9 @@ fn local_scope(backend: &mut SystemBackend) -> Option<LocalScope> {
 }
 
 fn has_incomplete_tmux(info: &Option<LocalScope>) -> bool {
-    info.is_none() && std::env::var_os("TMUX").is_some() && std::env::var_os("TMUX_PANE").is_some()
+    info.is_none()
+        && (crate::navigation::hc::in_pane()
+            || (std::env::var_os("TMUX").is_some() && std::env::var_os("TMUX_PANE").is_some()))
 }
 
 fn parent_relay(info: Option<&LocalScope>) -> String {

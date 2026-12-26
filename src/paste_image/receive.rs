@@ -81,6 +81,13 @@ impl Failure {
 /// its path pasted; 1 means nothing was pasted and a message was shown.
 pub fn run(options: &Options, progress: &mut dyn Write) -> i32 {
     let socket = if options.socket.is_empty() {
+        if crate::navigation::hc::in_pane() {
+            let _ = writeln!(
+                progress,
+                "termnav paste-image: Core requires its native clipboard route or an explicit tmux socket"
+            );
+            return 1;
+        }
         match std::env::var("TMUX") {
             Ok(tmux) if !tmux.is_empty() => socket_of(&tmux).to_owned(),
             _ => {

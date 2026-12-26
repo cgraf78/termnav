@@ -86,6 +86,9 @@ impl Update {
 /// Publish through direct environment state or exact tmux client routes.
 #[must_use]
 pub fn publish(update: &Update) -> PublishOutcome {
+    if crate::navigation::hc::in_pane() {
+        return PublishOutcome::Unavailable;
+    }
     if std::env::var_os("TMUX").is_some() && std::env::var_os("TMUX_PANE").is_some() {
         publish_tmux(update)
     } else {

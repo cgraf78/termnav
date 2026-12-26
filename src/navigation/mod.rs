@@ -12,6 +12,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod hc;
 pub(crate) mod herdr;
 mod system;
 

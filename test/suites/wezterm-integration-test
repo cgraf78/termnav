@@ -1052,6 +1052,14 @@ check(
   "an unrelated alternate-screen program cannot opt itself in by process name",
   not routes.is_herdr(owner_pane({}, "/usr/bin/herdr", true))
 )
+check("hc-tui marker owns a managed alternate-screen native tab route",
+  routes.is_hc(owner_pane({ TERMNAV_HC_TABS = "true", IS_NVIM = "true" }, "/bin/hc-tui", true)))
+check("hc-tui marker cannot override outer tmux",
+  not routes.is_hc(owner_pane({ TERMNAV_HC_TABS = "true", TERMNAV_TMUX = "true" }, "/bin/hc-tui", true)))
+check("stale hc-tui marker cannot claim a shell prompt",
+  not routes.is_hc(owner_pane({ TERMNAV_HC_TABS = "true" }, "/bin/zsh", false)))
+check("legacy native tabs do not select a Core frontend implicitly",
+  not routes.is_hc(owner_pane({ TERMNAV_HERDR_TABS = "true" }, "/bin/herdr", true)))
 
 local function local_process(exe, argv, alternate, children)
   local pane = owner_pane({ TERMNAV_HERDR_TABS = "true" }, exe, alternate)
@@ -1081,6 +1089,26 @@ check("native paste ignores Herdr if the alternate screen is not active",
 check("native paste does not mistake arguments to another launcher for a client",
   not routes.native_herdr_pid(local_process("/bin/bash", {
     "bash", "/tmp/herdr-attach.sh", "herdr", "--remote", "nas",
+  }, true)))
+check("native paste recognizes locally running hc-tui remote attach",
+  routes.native_hc_pid(local_process("/bin/hc-tui", { "hc-tui", "--remote", "example-host" }, true)) == 42)
+check("native paste recognizes hc-tui with equals-form remote argument",
+  routes.native_hc_pid(local_process("/bin/hc-tui", { "hc-tui", "--remote=example-host" }, true)) == 42)
+check("native paste ignores server-side SSH hc-tui",
+  not routes.native_hc_pid(local_process("/bin/ssh", { "ssh", "example-host", "hc-tui" }, true)))
+check("native paste ignores local-only hc-tui",
+  not routes.native_hc_pid(local_process("/bin/hc-tui", { "hc-tui" }, true)))
+check("native paste ignores hc-tui at a shell prompt",
+  not routes.native_hc_pid(local_process("/bin/hc-tui", { "hc-tui", "--remote=example-host" }, false)))
+check("native paste identifies the supervised live Core frontend",
+  routes.native_hc_pid(local_process("/bin/bash", {
+    "bash", "/pkg/lib/termnav/shell/herdr-attach.sh", "--hc", "/bin/hc-tui", "--remote=example-host",
+  }, true, {
+    [43] = { executable = "/bin/hc-tui", pid = 43, argv = { "hc-tui", "--remote=example-host" } },
+  })) == 43)
+check("native paste rejects a stale supervisor without a live Core frontend",
+  not routes.native_hc_pid(local_process("/bin/bash", {
+    "bash", "/pkg/lib/termnav/shell/herdr-attach.sh", "--hc", "/bin/hc-tui", "--remote=example-host",
   }, true)))
 
 local function last()
@@ -2507,6 +2535,8 @@ EOF
     "SetUserVar" "$_pty_after_source"
   _assert_contains "shell integration: outer prompt clears an interrupted Herdr mark" \
     $'\033]1337;SetUserVar=TERMNAV_HERDR_TABS=\007' "$_pty_after_source"
+  _assert_contains "shell integration: outer prompt clears an interrupted Core mark" \
+    $'\033]1337;SetUserVar=TERMNAV_HC_TABS=\007' "$_pty_after_source"
 else
   echo "  - skipping pty publish test (python3 unavailable)"
 fi

@@ -31,6 +31,9 @@ local function test(name, callback)
   vim.env.HERDR_ENV = nil
   vim.env.HERDR_PANE_ID = nil
   vim.env.HERDR_SOCKET_PATH = nil
+  vim.env.HC_TERMINAL_ID = nil
+  vim.env.HC_TERMINAL_SOCKET = nil
+  vim.env.TERM_PROGRAM = nil
   vim.env.TERMNAV_PARENT_RELAY = nil
   vim.bo.filetype = ""
   callback()
@@ -172,6 +175,38 @@ test("an unsupported Herdr tab handoff does not target the outer terminal", func
   equal(ctx.tab_select("next"), false, "Herdr tab handoff should decline")
   equal(#commands, 0, "must not use other multiplexer primitives")
   equal(#jobs, 0, "must not emit an outer tab request")
+end)
+
+test("Core editor edges remain in their frontend even with Herdr and relay markers", function()
+  vim.env.HERDR_ENV = "1"
+  vim.env.TERM_PROGRAM = "ghostty"
+  vim.env.HC_TERMINAL_ID = "t1z"
+  vim.env.HC_TERMINAL_SOCKET = "/tmp/termnav-hc.sock"
+  vim.env.TERMNAV_PARENT_RELAY = "/tmp/termnav-stale-relay.sock"
+  vim.env.TMUX = "/tmp/stale-outer-tmux.sock,10,0"
+  vim.env.TMUX_PANE = "%99"
+  local ctx, commands, jobs = fake_context()
+
+  equal(ctx.pane("right"), false, "Core edge should stay in the frontend")
+  equal(ctx.tab_select("next"), false, "Core tab handoff should stay in the frontend")
+  vim.cmd("vsplit")
+  vim.cmd("wincmd h")
+  equal(ctx.pane("right"), true, "Core still supports local Neovim splits")
+  equal(#commands, 0, "Core must not probe another terminal")
+  equal(#jobs, 0, "Core must not emit an external focus request")
+end)
+
+test("inner tmux stays in charge inside a Core terminal", function()
+  vim.env.HERDR_ENV = "1"
+  vim.env.TERM_PROGRAM = "tmux"
+  vim.env.HC_TERMINAL_ID = "t1"
+  vim.env.HC_TERMINAL_SOCKET = "/tmp/termnav-hc.sock"
+  vim.env.TMUX = "/tmp/inner-tmux.sock,10,0"
+  vim.env.TMUX_PANE = "%7"
+  local ctx, commands, jobs = fake_context()
+  equal(ctx.pane("right"), true, "inner tmux handles the editor edge")
+  equal(commands[1][3], "/tmp/inner-tmux.sock", "inner tmux socket is retained")
+  equal(#jobs, 0, "no Core request is made")
 end)
 
 for _, direction in ipairs({ "left", "down", "up", "right" }) do

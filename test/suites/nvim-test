@@ -880,6 +880,27 @@ expected="$(printf '1\n1\n%s\nrwx------\nrwx------\nrwx------\nrwx------\nrwx---
 _assert_eq "setup: publishes private atomic owner-scoped registry records" \
   "$expected" "$result"
 
+NVIM_HC_REGISTRY=$(_tmpdir)
+result=$(_nvim_lua "
+  vim.env.XDG_STATE_HOME = '$NVIM_HC_REGISTRY'
+  vim.env.TERM_PROGRAM = 'ghostty'
+  vim.env.HERDR_ENV = '1'
+  vim.env.HC_TERMINAL_ID = 't1z'
+  vim.env.HC_TERMINAL_SOCKET = '/tmp/tn-hc.sock'
+  vim.env.TMUX = '/tmp/stale.sock,101,0'
+  vim.env.TMUX_PANE = '%99'
+  local vars = dofile('$vars_module')
+  assert(vars.tty_path() == nil)
+  local opener = dofile('$opener_module')
+  opener.setup()
+  local root = '$NVIM_HC_REGISTRY/nvim-tmux-open/registry/panes/'
+  local records = vim.fn.glob(root .. '**/owners/*', false, true)
+  assert(#records == 1)
+  print(vim.fn.fnamemodify(vim.fn.fnamemodify(records[1], ':h'), ':h'):sub(#root + 1))
+")
+_assert_eq "setup: Core editor registry and tty ignore stale tmux identity" \
+  "v1-$(printf 'hc\0/tmp/tn-hc.sock\0t1z' | od -An -tx1 | tr -d ' \n')" "$result"
+
 # Focus changes publish in the background. Flushing a record to disk would make
 # the next one as late as the disk is slow.
 NVIM_TMUX_OPEN_FOCUS=$(_tmpdir)

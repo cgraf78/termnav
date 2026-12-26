@@ -91,6 +91,33 @@ The optional tab handoff preview is documented in the source checkout under
 `test/support/herdr-tab-preview`. It requires a compatible Herdr client
 and is not enabled by this profile.
 
+## Herdr Core and hc-tui
+
+Merge [hc-tui.toml](hc-tui.toml) into a dedicated hc-tui configuration.
+Select it with `HERDR_CONFIG_PATH` when launching followcat/hc-tui. It uses
+the same tab, split, worktree and popup gestures as the Herdr example. Use the
+prefix then `h`, `j`, `k` or `l` for directional terminal focus. Ctrl+h/j/k/l
+still switch between Neovim splits. Crossing from an editor to another Core
+terminal requires the native prefixed keys, since hc-tui owns pane focus.
+
+An outer WezTerm tab binding can use `routes.is_hc(pane)` to give the
+client its native tab keys. Launch the frontend with
+`lib/termnav/shell/herdr-attach.sh --hc /path/to/hc-tui ...` to publish the
+profile's capability for the lifetime of the foreground attachment. This
+uses the same PTY ownership checks as the Herdr launcher.
+
+From a Core shell the optional Neovim launcher can reuse one foreground
+editor in the same unambiguous local hc-tui tab. If the source or layout is
+uncertain, the launcher starts a new editor. For remote screenshot paste,
+run `hc-tui --remote HOST` on the desktop machine. hc-tui reads that desktop's
+clipboard, uploads the image to Core, and inserts its remote path. WezTerm's
+macOS image-only paste adapter recognizes this native frontend. With the
+frontend running on an SSH server, its clipboard reader is on the server.
+
+Use native copy mode (prefix then `[`) for scrollback. OSC 8 links emitted
+while attached are forwarded to the host terminal by hc-tui. Availability of
+link metadata after reattaching depends on the Core's initial paint.
+
 ## Custom Ctrl-click tokens
 
 Copy

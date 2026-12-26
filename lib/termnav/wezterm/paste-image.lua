@@ -267,13 +267,16 @@ function M.new(wezterm, opts)
   end
 
   local function native_pid(pane)
-    if
-      not (wezterm.target_triple or ""):match("%-apple%-darwin$")
-      or type(routes.native_herdr_pid) ~= "function"
-    then
+    if not (wezterm.target_triple or ""):match("%-apple%-darwin$") then
       return nil
     end
-    return routes.native_herdr_pid(pane)
+    if type(routes.native_hc_pid) == "function" then
+      local pid = routes.native_hc_pid(pane)
+      if pid then
+        return pid
+      end
+    end
+    return type(routes.native_herdr_pid) == "function" and routes.native_herdr_pid(pane) or nil
   end
 
   local function paste_native(window_, pane, pid)
@@ -317,7 +320,7 @@ function M.new(wezterm, opts)
   end
 
   -- On macOS WezTerm emits no paste bytes for a PNG-only pasteboard, so
-  -- select one action explicitly for a native Herdr frontend. Let WezTerm
+  -- select one action explicitly for a native Herdr or hc-tui frontend. Let WezTerm
   -- paste first everywhere else, then stage an image only for tmux.
   function paster:paste(window_, pane)
     local pid = native_pid(pane)

@@ -85,6 +85,7 @@ end
 
 local owner = "tmux"
 local native_pid
+local native_hc_pid
 local routes = {
   terminal_owner = function()
     return owner
@@ -94,6 +95,9 @@ local routes = {
   end,
   native_herdr_pid = function()
     return native_pid
+  end,
+  native_hc_pid = function()
+    return native_hc_pid
   end,
   helper_command = function(name)
     return "/opt/termnav/bin/" .. name
@@ -205,6 +209,17 @@ run_until(now)
 check("Linux native Herdr: normal clipboard mechanism remains unchanged",
   joined(herdr) == "" and #actions == 1 and #children == 0)
 native_pid, wezterm.target_triple = nil, nil
+native_hc_pid = 44
+wezterm.target_triple = "aarch64-apple-darwin"
+native(true)
+run_until(now)
+check("mac native hc-tui uses the same verified empty bracketed paste",
+  #children == 1 and children[1][3] == "probe" and joined(herdr) == "\27[200~\27[201~" and #actions == 0)
+native(true)
+native_hc_pid = nil
+run_until(now)
+check("mac native hc-tui closure cancels late image paste", joined(herdr) == "" and #actions == 0)
+wezterm.target_triple = nil
 now = 0
 
 check("module exposes the protocol names", paste_image.user_var == "TERMNAV_PASTE_IMAGE"
