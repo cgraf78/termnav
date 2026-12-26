@@ -238,6 +238,19 @@ exec sleep 300
             terminate(pid)
         self.tempdir.cleanup()
 
+    def recorded_fake_ssh_pid(self) -> int | None:
+        """Return the fake SSH pid once its fixture has finished recording it.
+
+        Shell redirection creates the pid file before printf writes the pid,
+        so existence alone does not mean the value is readable yet.
+        """
+
+        try:
+            value = self.fake_ssh_pid.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return int(value) if value.isdigit() else None
+
     def start_owned_server(
         self,
         socket_path: pathlib.Path,
@@ -276,6 +289,15 @@ exec sleep 300
         self.descriptors.discard(owner_read)
         wait_for(lambda: socket_accepts(socket_path), f"relay {socket_path} to listen")
         return server, owner_write
+
+    def test_fake_ssh_pid_waits_for_the_recorded_value(self) -> None:
+        """An empty pid file is startup in progress, not a recorded pid."""
+
+        self.assertIsNone(self.recorded_fake_ssh_pid())
+        self.fake_ssh_pid.write_text("", encoding="utf-8")
+        self.assertIsNone(self.recorded_fake_ssh_pid())
+        self.fake_ssh_pid.write_text("12345\n", encoding="utf-8")
+        self.assertEqual(self.recorded_fake_ssh_pid(), 12345)
 
     def test_owner_close_drains_one_active_request_and_cancels_the_queue(self) -> None:
         """Shutdown is bounded by one admitted transaction, not queue length."""
@@ -558,12 +580,13 @@ esac
                 # next loop iteration starts before a late callback is retired.
                 def active_socket(relay_dir: pathlib.Path = relay_dir) -> pathlib.Path | None:
                     sockets = list(relay_dir.glob("relay-*.sock"))
-                    return sockets[0] if len(sockets) == 1 and self.fake_ssh_pid.exists() else None
+                    return sockets[0] if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None else None
 
                 wait_for(lambda: active_socket() is not None, "signalled SSH relay startup")
                 socket_path = active_socket()
                 self.assertIsNotNone(socket_path)
-                fake_pid = int(self.fake_ssh_pid.read_text(encoding="utf-8"))
+                fake_pid = self.recorded_fake_ssh_pid()
+                self.assertIsNotNone(fake_pid)
                 self.processes.add(fake_pid)
 
                 os.kill(wrapper.pid, signum)
@@ -616,12 +639,13 @@ exec sleep 300
 
         def active_socket() -> pathlib.Path | None:
             sockets = list(relay_dir.glob("relay-*.sock"))
-            return sockets[0] if len(sockets) == 1 and self.fake_ssh_pid.exists() else None
+            return sockets[0] if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None else None
 
         wait_for(active_socket, "ignoring SSH relay startup")
         socket_path = active_socket()
         self.assertIsNotNone(socket_path)
-        fake_pid = int(self.fake_ssh_pid.read_text(encoding="utf-8"))
+        fake_pid = self.recorded_fake_ssh_pid()
+        self.assertIsNotNone(fake_pid)
         self.processes.add(fake_pid)
 
         os.kill(wrapper.pid, signal.SIGTERM)
@@ -906,13 +930,14 @@ exit 7
 
         def active_socket() -> pathlib.Path | None:
             sockets = list(relay_dir.glob("relay-*.sock"))
-            return sockets[0] if len(sockets) == 1 and self.fake_ssh_pid.exists() else None
+            return sockets[0] if len(sockets) == 1 and self.recorded_fake_ssh_pid() is not None else None
 
         wait_for(lambda: active_socket() is not None, "SSH relay and fake client startup")
         socket_path = active_socket()
         if socket_path is None:
             self.fail("SSH relay socket disappeared during startup")
-        fake_pid = int(self.fake_ssh_pid.read_text(encoding="utf-8"))
+        fake_pid = self.recorded_fake_ssh_pid()
+        self.assertIsNotNone(fake_pid)
         self.processes.add(fake_pid)
         self.assertEqual(
             set(),
