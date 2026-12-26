@@ -16,6 +16,7 @@ WEZTERM_EXAMPLE="$TERMNAV_ROOT/examples/wezterm.lua"
 NVIM_EXAMPLE="$TERMNAV_ROOT/examples/nvim.lua"
 TMUX_EXAMPLE="$TERMNAV_ROOT/examples/tmux.conf"
 HERDR_EXAMPLE="$TERMNAV_ROOT/examples/herdr.toml"
+HC_EXAMPLE="$TERMNAV_ROOT/examples/hc-tui.toml"
 DETECTOR_EXAMPLE="$TERMNAV_ROOT/examples/tmux-follow/extensions.d/example-ticket.sh"
 TERMNAV_BINARY=${TERMNAV_TEST_BINARY:-$TERMNAV_ROOT/target/release/termnav}
 TERMNAV_BINARY_DIR=$(cd -- "$(dirname -- "$TERMNAV_BINARY")" && pwd -P)
@@ -28,6 +29,13 @@ _assert_file_exists "examples: tmux bindings are tracked" "$TMUX_EXAMPLE"
 _assert_file_exists "examples: token detector is tracked" "$DETECTOR_EXAMPLE"
 _assert_contains 'examples: Herdr opens an existing worktree with prefix Alt+o' \
   'open_worktree = "prefix+alt+o"' "$(cat "$HERDR_EXAMPLE")"
+_assert_file_exists "examples: hc-tui has a separate profile" "$HC_EXAMPLE"
+_assert_contains 'examples: hc-tui uses native pane focus' \
+  'focus_pane_left = "prefix+h"' "$(cat "$HC_EXAMPLE")"
+_assert_contains 'examples: hc-tui popups explicitly one-shot' \
+  'persistent = false' "$(cat "$HC_EXAMPLE")"
+_assert_not_contains 'examples: hc-tui never invokes Herdr pane API' \
+  '--herdr-key' "$(cat "$HC_EXAMPLE")"
 
 _run_lua() {
   if command -v lua >/dev/null 2>&1; then

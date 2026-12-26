@@ -354,8 +354,9 @@ _termnav_wezterm_precmd() {
   _termnav_wezterm_set_user_var IS_NVIM false
   # A killed launcher cannot write its own clear. A subsequent foreground
   # prompt retires that mark before another fullscreen application starts.
-  if [[ -z ${TMUX:-}${HERDR_ENV:-}${STY:-} ]] && _termnav_wezterm_active; then
+  if [[ -z ${TMUX:-}${HERDR_ENV:-}${STY:-}${HC_TERMINAL_ID:-}${HC_TERMINAL_SOCKET:-} ]] && _termnav_wezterm_active; then
     _termnav_wezterm_set_user_var TERMNAV_HERDR_TABS ""
+    _termnav_wezterm_set_user_var TERMNAV_HC_TABS ""
   fi
   _termnav_wezterm_publish_link_context
   _termnav_wezterm_publish_tmux_context

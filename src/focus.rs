@@ -359,6 +359,9 @@ pub fn handle_relay(request: &Value) -> Value {
         return reply("error");
     }
 
+    if crate::navigation::hc::in_pane() {
+        return reply("declined");
+    }
     let mut backend = SystemBackend::from_current_environment();
     let current = backend.current_scope();
     if current.is_none()

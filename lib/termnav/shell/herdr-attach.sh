@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-# Advertise a managed stock Herdr attachment from the outer terminal, not from
+# Advertise a managed native frontend attachment from the outer terminal, not from
 # an inner pane that might also be displayed by a different attached client.
 
-if [[ ! -t 0 || ! -t 1 || -n ${TMUX:-}${STY:-}${HERDR_ENV:-}${HERDR_PANE_ID:-} ]]; then
+marker=TERMNAV_HERDR_TABS
+capability='# termnav-herdr-native-tabs-v1'
+config_dir=herdr
+if [[ ${1:-} == --hc ]]; then
+  shift
+  marker=TERMNAV_HC_TABS
+  capability='# termnav-hc-native-tabs-v1'
+  config_dir=hc-tui
+fi
+
+if [[ ! -t 0 || ! -t 1 || -n ${TMUX:-}${STY:-}${HERDR_ENV:-}${HERDR_PANE_ID:-}${HC_TERMINAL_ID:-}${HC_TERMINAL_SOCKET:-} ]]; then
   exec "$@"
 fi
 case ${TERM:-} in
@@ -11,8 +21,8 @@ esac
 
 # The provider embeds this capability in the same profile as the aliases.
 # Existing unmanaged and older configurations must keep the outer key path.
-config=${HERDR_CONFIG_PATH-${XDG_CONFIG_HOME-${HOME}/.config}/herdr/config.toml}
-if [[ ! -f $config ]] || ! grep -Fqx -- '# termnav-herdr-native-tabs-v1' "$config" 2>/dev/null; then
+config=${HERDR_CONFIG_PATH-${XDG_CONFIG_HOME-${HOME}/.config}/$config_dir/config.toml}
+if [[ ! -f $config ]] || ! grep -Fqx -- "$capability" "$config" 2>/dev/null; then
   exec "$@"
 fi
 
@@ -55,8 +65,8 @@ trap 'forward HUP' HUP
 trap 'forward INT' INT
 trap 'forward QUIT' QUIT
 trap 'forward TERM' TERM
-trap 'termnav_wezterm_set_user_var TERMNAV_HERDR_TABS "" /dev/tty raw 2>/dev/null || true' EXIT
-if ! termnav_wezterm_set_user_var TERMNAV_HERDR_TABS true /dev/tty raw; then
+trap 'termnav_wezterm_set_user_var "$marker" "" /dev/tty raw 2>/dev/null || true' EXIT
+if ! termnav_wezterm_set_user_var "$marker" true /dev/tty raw; then
   exec "$@"
 fi
 

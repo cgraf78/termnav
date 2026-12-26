@@ -106,6 +106,9 @@ pub fn run(
                 "Herdr routing cannot use tmux, TTY, or continuation options",
             );
         }
+        if crate::navigation::hc::in_pane() {
+            return Ok(crate::navigation::Outcome::Declined as i32);
+        }
         return Ok(herdr::navigate(origin, action, direction) as i32);
     }
     let exact_client = match exact_client(&options) {
@@ -134,6 +137,12 @@ pub fn run(
     let (continuing_client, continuing_scope) = continuation
         .map(|state| (state.client, state.scope))
         .unwrap_or_default();
+
+    // A native Core terminal can inherit an outer tmux and relay address.
+    // Only an explicit tmux client selection may address a different mux.
+    if crate::navigation::hc::in_pane() && exact_client.is_none() {
+        return Ok(crate::navigation::Outcome::Declined as i32);
+    }
 
     let mut backend = SystemBackend::from_current_environment().with_terminal(options.tty);
     let mut navigator = Navigator::new(&mut backend, now_seconds);

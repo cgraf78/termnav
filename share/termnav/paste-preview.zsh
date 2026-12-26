@@ -6,6 +6,9 @@ _termnav_bracketed_paste() {
 
   # Compare literally even when a user's Zsh options change pattern matching.
   emulate -L zsh
+  if [[ ${TERM_PROGRAM-} == ghostty && -n ${HC_TERMINAL_ID+x}${HC_TERMINAL_SOCKET+x} ]]; then
+    return "$saved_status"
+  fi
   local pane=${TMUX_PANE-} option=@termnav-paste-preview
   local inserted mark mode image literal consumed
   [[ $CONTEXT == start && $RBUFFER == "$right" && $LBUFFER == "$left"?* &&

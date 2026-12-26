@@ -231,6 +231,13 @@ local function tmux_passthrough(sequence)
 end
 
 function M.tty_path()
+  if
+    vim.env.TERM_PROGRAM == "ghostty"
+    and (vim.env.HC_TERMINAL_ID ~= nil or vim.env.HC_TERMINAL_SOCKET ~= nil)
+  then
+    -- Never write metadata into an unrelated tmux PTY inherited through Core.
+    return nil
+  end
   if not vim.env.TMUX then
     -- Not cached: UIs can attach and detach during the editor's lifetime.
     return M.editor_tty_path()

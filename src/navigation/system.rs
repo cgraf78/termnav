@@ -87,6 +87,13 @@ impl McpConfig {
 }
 
 impl SystemBackend {
+    fn native_core(&self) -> bool {
+        self.environment
+            .get("TERM_PROGRAM")
+            .is_some_and(|program| program == "ghostty")
+            && (self.environment.contains_key("HC_TERMINAL_ID")
+                || self.environment.contains_key("HC_TERMINAL_SOCKET"))
+    }
     /// Build a backend from the process environment.
     #[must_use]
     pub fn from_current_environment() -> Self {
@@ -531,6 +538,9 @@ impl SystemBackend {
 
 impl Backend for SystemBackend {
     fn current_scope(&mut self) -> Option<Scope> {
+        if self.native_core() {
+            return None;
+        }
         let tmux = self.environment.get("TMUX")?;
         let pane = self.environment.get("TMUX_PANE")?;
         if !valid_pane(pane) {
@@ -818,6 +828,9 @@ impl Backend for SystemBackend {
         action: Action,
         direction: Direction,
     ) -> Outcome {
+        if self.native_core() && client.is_none() {
+            return Outcome::Declined;
+        }
         if action == Action::PaneMove {
             // Pane layout belongs to the current host. Keep this backend safe
             // even if a future router change accidentally offers the action
@@ -1081,6 +1094,26 @@ mod tests {
         std::fs::remove_file(path).expect("remove isolated relay socket");
         let request = request.expect("relay exchange completes");
         (outcome, request)
+    }
+
+    #[test]
+    fn native_core_ignores_leaked_tmux_and_relay_context() {
+        let mut backend = SystemBackend::new(HashMap::from([
+            ("TERM_PROGRAM".to_owned(), "ghostty".to_owned()),
+            ("HC_TERMINAL_ID".to_owned(), "t1z".to_owned()),
+            ("TMUX".to_owned(), "/stale,1,0".to_owned()),
+            ("TMUX_PANE".to_owned(), "%7".to_owned()),
+            ("TERMNAV_PARENT_RELAY".to_owned(), "/stale-relay".to_owned()),
+        ]));
+        assert!(backend.current_scope().is_none());
+        assert_eq!(
+            backend.terminal(None, Action::PaneSelect, Direction::Left),
+            Outcome::Declined
+        );
+        backend
+            .environment
+            .insert("TERM_PROGRAM".to_owned(), "tmux".to_owned());
+        assert_eq!(backend.current_scope().unwrap().pane, "%7");
     }
 
     #[test]

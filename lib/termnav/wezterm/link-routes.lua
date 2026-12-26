@@ -20,6 +20,7 @@ local user_vars = {
 local shell_user_vars = {
   tmux = "TERMNAV_TMUX",
   herdr_tabs = "TERMNAV_HERDR_TABS",
+  hc_tabs = "TERMNAV_HC_TABS",
 }
 
 -- Schemes TERMNAV_OPEN_URL may hand to the desktop opener. This mirrors
@@ -187,8 +188,7 @@ function M.new(wezterm, options)
     return tmux_owner(pane, pane:get_user_vars() or {})
   end
 
-  --- Return true only in the outer PTY of a managed stock Herdr client.
-  function routes.is_herdr(pane)
+  local function native_tabs(pane, marker)
     if
       not pane
       or type(pane.get_user_vars) ~= "function"
@@ -199,9 +199,17 @@ function M.new(wezterm, options)
     local vars = pane:get_user_vars() or {}
     -- The marker is advisory. Never consume these keys at a prompt after
     -- an interrupted attachment or on behalf of a surrounding tmux client.
-    return vars[shell_user_vars.herdr_tabs] == "true"
-      and pane:is_alt_screen_active()
-      and not tmux_owner(pane, vars)
+    return vars[marker] == "true" and pane:is_alt_screen_active() and not tmux_owner(pane, vars)
+  end
+
+  --- Return true only in the outer PTY of a managed Herdr client.
+  function routes.is_herdr(pane)
+    return native_tabs(pane, shell_user_vars.herdr_tabs)
+  end
+
+  --- Return true only in the outer PTY of a managed hc-tui client.
+  function routes.is_hc(pane)
+    return native_tabs(pane, shell_user_vars.hc_tabs)
   end
 
   function routes.terminal_owner(pane)
@@ -340,10 +348,10 @@ function M.new(wezterm, options)
     return basename(name)
   end
 
-  local function remote_herdr_pid(process)
+  local function remote_client_pid(process, executable)
     if
       type(process) ~= "table"
-      or basename(process.executable) ~= "herdr"
+      or basename(process.executable) ~= executable
       or type(process.argv) ~= "table"
       or type(process.pid) ~= "number"
     then
@@ -364,6 +372,25 @@ function M.new(wezterm, options)
     return nil
   end
 
+  local function supervised_pid(process, executable, hc_mode)
+    local argv = process.argv
+    local script = type(argv) == "table" and argv[2]
+    if
+      basename(process.executable) == "bash"
+      and type(script) == "string"
+      and script:match("/lib/termnav/shell/herdr%-attach%.sh$")
+      and (argv[3] == "--hc") == hc_mode
+    then
+      for _, child in pairs(process.children or {}) do
+        local pid = remote_client_pid(child, executable)
+        if pid then
+          return pid
+        end
+      end
+    end
+    return nil
+  end
+
   --- Return the local native client that can read this desktop's clipboard.
   --- Unlike tab ownership, a remote-set OSC user variable is not sufficient.
   function routes.native_herdr_pid(pane)
@@ -379,26 +406,31 @@ function M.new(wezterm, options)
     if not ok or type(foreground) ~= "table" then
       return nil
     end
-    local pid = remote_herdr_pid(foreground)
+    local pid = remote_client_pid(foreground, "herdr")
     if pid then
       return pid
     end
     -- DS's optional provider holds the foreground process group so it can
     -- clear the tab marker on exit. Identify its live child, not just its argv.
-    local script = type(foreground.argv) == "table" and foreground.argv[2]
+    return supervised_pid(foreground, "herdr", false)
+  end
+
+  --- A locally running hc-tui --remote can read the desktop clipboard.
+  --- A raw SSH client running hc-tui on its server cannot do that.
+  function routes.native_hc_pid(pane)
     if
-      basename(foreground.executable) == "bash"
-      and type(script) == "string"
-      and script:match("/lib/termnav/shell/herdr%-attach%.sh$")
+      not pane
+      or type(pane.get_foreground_process_info) ~= "function"
+      or type(pane.is_alt_screen_active) ~= "function"
+      or not pane:is_alt_screen_active()
     then
-      for _, child in pairs(foreground.children or {}) do
-        pid = remote_herdr_pid(child)
-        if pid then
-          return pid
-        end
-      end
+      return nil
     end
-    return nil
+    local ok, foreground = pcall(pane.get_foreground_process_info, pane)
+    if not ok or type(foreground) ~= "table" then
+      return nil
+    end
+    return remote_client_pid(foreground, "hc-tui") or supervised_pid(foreground, "hc-tui", true)
   end
 
   -- An explicit TERMNAV_BIN_DIR wins, then the installer's ~/.local/bin, then

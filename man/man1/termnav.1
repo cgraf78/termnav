@@ -246,6 +246,9 @@ location API, so older remote helpers preserve numeric filename suffixes.
 From inside Herdr, the opener reuses the calling pane's foreground Neovim or
 the sole foreground Neovim in the same tab. It will not fall back to an
 editor in an unrelated tab or session.
+Inside Herdr Core, the opener scopes the editor to the Core socket and exact
+terminal address. Cross-terminal reuse requires a unique foreground editor
+in the same verified local hc-tui tab. A nested tmux retains its ownership.
 .TP
 .B open-url
 Accepts exactly one

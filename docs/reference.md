@@ -301,6 +301,15 @@ host-wide editor registry. The shell launcher can start a new editor when
 reuse is unavailable. This does not turn a host-only link from an outer
 terminal into a pane-scoped request.
 
+For Herdr Core terminals, Termnav uses `HC_TERMINAL_ID` and
+`HC_TERMINAL_SOCKET` with Core's local `terminal.get` API. The registry scopes
+editor sockets to the Core socket and terminal address. For reuse across
+terminals, it also verifies live inventory and the hc-tui tab's retained
+layout document with explicit tab and space membership. Uncertain, remote,
+or ambiguous membership declines the request. A nested tmux retains its
+existing ownership. There is no fallback to the host-wide editor registry
+from a recognized Core terminal.
+
 On supported stable WezTerm, file clicks schedule an asynchronous acknowledged
 opener. The GUI stays responsive while the native helper applies its RPC/SSH
 deadlines. A failed request displays an actionable notification without echoing
@@ -423,7 +432,7 @@ an oversized image exits `1`.
 `termnav paste-image probe` checks only macOS pasteboard metadata. It exits
 `0` for an image-only clipboard, `3` for text, files, no image, or an
 unsupported platform, and `1` if the metadata reader fails. It writes no
-image. Native Herdr uses its own clipboard reader and transport.
+image. Native Herdr and hc-tui use their own clipboard reader and transport.
 
 `TERMNAV_PASTE_IMAGE_CLIPBOARD` replaces the platform reader with a command
 run as `COMMAND types` (print offered MIME types, one per line) and
@@ -676,6 +685,18 @@ clipboard for an image-only offer and wakes the local native Herdr client.
 Normal paste still handles text and files, and an ordinary SSH/ET shell
 never takes this branch. This is separate from a remote TUI started inside a
 `ds` SSH/ET terminal, which has no local Herdr clipboard endpoint.
+
+The separate [hc-tui profile](../examples/hc-tui.toml) configures followcat's
+Herdr Core frontend. Use `hc-tui --remote HOST` on the Mac to let Termnav's
+image-only clipboard probe wake a verified local hc-tui process with an
+empty bracketed paste. A Core client running on a server through plain SSH
+reads that server's clipboard. On Linux the native client's paste mechanism
+remains in charge. Core v0.1.23 and hc-tui v0.1.58 support live OSC 8 forwarding,
+but links produced before an attachment may lose their destinations in the
+initial paint. The profile uses native prefixed pane movements and leaves
+Ctrl+h/j/k/l to the program. Source-conditional client focus would be needed
+to extend Neovim split-edge gestures into Core panes. Standard copy mode is
+available; prompt-delimited last-command copy is not a stock hc-tui action.
 To check the installed integration, take a fresh screenshot to the macOS
 clipboard, type `file -- ` in a remote shell pane, and press Ctrl+V. Run
 the command after the image path appears. It should identify a PNG on the
