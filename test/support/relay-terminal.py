@@ -586,21 +586,19 @@ class RelayHarness:
         return terminal
 
     def client_identity(self, tmux_socket: str) -> tuple[str, int]:
-        line = wait_for(
-            lambda: (
-                self.tmux(
-                    tmux_socket,
-                    "list-clients",
-                    "-F",
-                    "#{client_tty} #{client_pid}",
-                    check=False,
-                ).stdout.strip()
-                or None
-            ),
-            "nested tmux client",
-        )
-        tty, pid = line.splitlines()[0].split()
-        return tty, int(pid)
+        def identity() -> tuple[str, int] | None:
+            clients = self.tmux(
+                tmux_socket,
+                "list-clients",
+                "-F",
+                "#{client_tty} #{client_pid}",
+                check=False,
+            ).stdout.splitlines()
+            # A client that is still attaching is listed before tmux knows its terminal.
+            fields = clients[0].split() if clients else []
+            return (fields[0], int(fields[1])) if len(fields) == 2 else None
+
+        return wait_for(identity, "nested tmux client")
 
     def navigation_ready(self, tmux_socket: str, pane: str, pid: int) -> bool:
         """Return whether tmux exposes every predicate used by pane routing."""

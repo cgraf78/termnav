@@ -634,6 +634,8 @@ result=$(_nvim_lua "
   vim.env.TERMNAV_REMOTE_LINK_HOST = 'remote.example'
   local vars = dofile('$vars_module')
   local setup = dofile('$setup_module')
+  -- As before Neovim 0.10, where each value is asked for on its own.
+  vim.system = nil
   local old_system = vim.fn.system
   local tty_calls = 0
   local termname_calls = 0
@@ -682,6 +684,255 @@ result=$(_nvim_lua "
 ")
 _assert_eq "nvim setup: failed client classification retries the same publish values" \
   "$(printf '1 1 0\n1 2 6\n1 3 6\n1 4 12')" "$result"
+
+echo "=== asking tmux ==="
+
+if [[ $(_nvim_lua "print(vim.system ~= nil)") != true ]]; then
+  echo "  SKIP: asking tmux once (needs Neovim 0.10)"
+else
+  # A tmux that logs its arguments, prints FAKE_TMUX_OUTPUT and fails, as it does for an
+  # unset variable. With FAKE_TMUX_GATE, a pipe nobody writes to, it never answers.
+  fake_tmux=$(_tmpdir)
+  mkfifo "$fake_tmux/gate"
+  cat >"$fake_tmux/tmux" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$$" >>"$FAKE_TMUX_LOG.pid"
+printf '<%s>' "$@" >>"$FAKE_TMUX_LOG"
+[ -z "${FAKE_TMUX_GATE:-}" ] || read -r _ <"$FAKE_TMUX_GATE"
+printf '%b' "$FAKE_TMUX_OUTPUT"
+exit 1
+EOF
+  chmod +x "$fake_tmux/tmux"
+
+  # _tmux_lua OUTPUT LUA [NAME=VALUE...]: run LUA in a pane of that tmux. `published` is
+  # what reached the terminal, and `wait_for` returns whether its condition came true.
+  _tmux_lua() {
+    local output=$1 lua=$2
+    shift 2
+    rm -f "$fake_tmux/log" "$fake_tmux/log.pid"
+    env FAKE_TMUX_LOG="$fake_tmux/log" FAKE_TMUX_OUTPUT="$output" TMUX=/tmp/tmux.sock,1,0 \
+      TMUX_PANE=%42 PATH="$fake_tmux:$PATH" "$@" \
+      nvim --headless --noplugin -u NONE -i NONE -c "lua
+      vim.fn.system = function() print('waited for a program') return '' end
+      local vars = dofile('$vars_module')
+      local published = {}
+      vars.open_tty = function(path)
+        return {
+          write = function(_, text)
+            local name, value = text:match('SetUserVar=([%w_]+)=([%w+/=]*)')
+            local _, depth = text:gsub('Ptmux;', '')
+            published[#published + 1] = name .. '=' .. vim.base64.decode(value) .. ':' .. depth
+          end,
+          flush = function() end,
+          close = function() end,
+        }
+      end
+      local function wait_for(condition) return (vim.wait(20000, condition, 5)) end
+      $lua" -c "qa!" 2>&1 | tr -d '\r'
+  }
+  # shellcheck disable=SC2016 # Lua
+  observe_once='
+    local answer = "none"
+    vars.observe("TERMNAV_REMOTE_LINK_HOST", function(observed) answer = observed end)
+    wait_for(function() return answer ~= "none" end)
+    print(answer and tostring(answer.nested) .. " [" .. answer.environment .. "]" or "unknown")
+  '
+
+  while IFS='|' read -r what output expected; do
+    _assert_eq "observe: $what" "$expected" "$(_tmux_lua "$output" "$observe_once")"
+  done <<'EOF'
+a client on a terminal, and no host name|/dev/pts/9 xterm-256color\n|false []
+a client inside tmux, and a host name|/dev/pts/9 tmux-256color\nTERMNAV_REMOTE_LINK_HOST=far.example\n|true [far.example]
+a client inside screen|/dev/pts/9 screen\n|true []
+a host name that is marked as removed|/dev/pts/9 xterm\n-TERMNAV_REMOTE_LINK_HOST\n|false []
+no client|/dev/pts/9 \n|unknown
+no pane|\x20\n|unknown
+a tmux that says nothing||unknown
+EOF
+  _assert_eq "observe: one program asks for everything" \
+    '<display-message><-t><%42><-p><#{pane_tty} #{client_termname}><;><show-environment><-g><TERMNAV_REMOTE_LINK_HOST>' \
+    "$(
+      _tmux_lua '/dev/pts/9 xterm\n' "$observe_once" >/dev/null
+      cat "$fake_tmux/log"
+    )"
+  _assert_eq "observe: without tmux the answer is unknown" unknown \
+    "$(_tmux_lua '' "vim.env.PATH = '$fake_tmux/none' $observe_once")"
+  _assert_eq "observe: an unrelated tmux is not asked" "unknown" \
+    "$(
+      _tmux_lua '/dev/pts/9 xterm\n' "$observe_once" TERM_PROGRAM=ghostty HC_TERMINAL_ID=1
+      cat "$fake_tmux/log" 2>/dev/null
+    )"
+  _assert_eq "observe: outside tmux nobody is asked" nil \
+    "$(_tmux_lua '' "vim.env.TMUX = nil print(vars.observe('X', print))")"
+  _assert_eq "observe: wait() gets the answer, and it does not come again" \
+    "$(printf 'answered\ntrue\nfalse')" \
+    "$(_tmux_lua '/dev/pts/9 tmux\n' "
+      local asked = vars.observe('X', function() print('answered') end)
+      print(asked.wait(20000))
+      vim.wait(50)
+      print(asked.wait(20000))")"
+  _assert_eq "observe: an answer can come after wait() has given up" "$(printf 'false\ntrue')" \
+    "$(_tmux_lua '/dev/pts/9 tmux\n' "
+      local answered = false
+      local asked = vars.observe('X', function() answered = true end)
+      print(asked.wait(10))
+      assert(vim.uv.fs_write(vim.uv.fs_open('$fake_tmux/gate', 'r+', 0), '\\n'))
+      print(wait_for(function() return answered end))" FAKE_TMUX_GATE="$fake_tmux/gate")"
+  _assert_eq "observe: cancel() ends the program without an answer" "$(printf 'true\ntrue')" \
+    "$(_tmux_lua '/dev/pts/9 tmux\n' "
+      local asked = vars.observe('X', function() print('answered') end)
+      local pid
+      print(wait_for(function()
+        pid = vim.fn.filereadable('$fake_tmux/log.pid') == 1
+          and tonumber(vim.fn.readfile('$fake_tmux/log.pid')[1])
+        return pid
+      end))
+      asked.cancel()
+      print(wait_for(function() return vim.uv.kill(pid, 0) ~= 0 end))
+      vim.wait(50)
+      asked.cancel()" FAKE_TMUX_GATE="$fake_tmux/gate")"
+
+  _assert_eq "wezterm-vars: set() uses the answer in the batch, and starts nothing" \
+    "$(printf 'true true false\nA=1:1 B=2:2')" \
+    "$(_tmux_lua '' "
+      vars.tty_path = function() return '/dev/pts/9' end
+      print(vars.set('A', '1', { observed = { nested = false } }),
+        vars.set('B', '2', { observed = { nested = true } }), vars.set('C', '3', { observed = false }))
+      print(table.concat(published, ' '))" | tr '\t' ' ' | tr -s ' ')"
+
+  _assert_eq "wezterm-vars: set() writes to the terminal of the answer, and does not ask for it" \
+    "$(printf 'true\n/dev/pts/9 A=1:1')" \
+    "$(
+      _tmux_lua '/dev/pts/9 xterm\n' "
+        local opened
+        local open = vars.open_tty
+        vars.open_tty = function(path) opened = path return open(path) end
+        local answer
+        vars.observe('X', function(observed) answer = observed end).wait(5000)
+        print(vars.set('A', '1', { observed = answer }))
+        print(opened .. ' ' .. table.concat(published, ' '))"
+    )"
+
+  # An editor whose questions to tmux are answered by the test: at once with `quick`, or
+  # later by `answer()`.
+  setup_lua="
+    local here = { nested = false, environment = '' }
+    local asked, quick = {}, here
+    vars.tty_path = function() return '/dev/pts/9' end
+    vars.observe = function(_, callback)
+      local question = { answer = callback }
+      asked[#asked + 1] = question
+      return {
+        cancel = function() question.cancelled = true end,
+        wait = function()
+          if quick == nil then return false end
+          callback(quick or nil)
+          return true
+        end,
+      }
+    end
+    local function say(name) print(name .. ': ' .. #asked .. ' ' .. table.concat(published, ' ')) published = {} end
+    local function event(name) vim.api.nvim_exec_autocmds(name, {}) end
+    local function answer(observed) asked[#asked].answer(observed) end
+    vim.cmd.cd('/')
+    local ctx = dofile('$setup_module').setup({
+      publish_delay_ms = -1,
+      opener = { setup = function() end, server = function() return 'sock' end },
+      navigation = { setup = function() end },
+      vscode_focus = { focus = function() end, blur = function() end, dispose = function() end },
+      wezterm_vars = vars,
+    })
+  "
+  _setup_lua() {
+    local lua=$1
+    shift
+    _tmux_lua '' "$setup_lua $lua" "$@"
+  }
+  rest='NVIM_OPEN_SOCKET=sock:1 NVIM_LINK_CWD=/:1 NVIM_REMOTE_LINK_HOST=:1 NVIM_REMOTE_CWD=:1 NVIM_REMOTE_TMUX=:1'
+  gone='IS_NVIM=false:1 NVIM_OPEN_SOCKET=:1 NVIM_LINK_CWD=:1 NVIM_REMOTE_LINK_HOST=:1 NVIM_REMOTE_CWD=:1 NVIM_REMOTE_TMUX=:1'
+
+  _assert_eq "nvim setup: each event asks once, and only for something new" \
+    "$(printf 'start: 1 IS_NVIM=true:1\nenter: 2 %s\nsame: 2 \nmoved: 3 NVIM_LINK_CWD=/dev:1' "$rest")" \
+    "$(_setup_lua "say('start')
+      event('BufEnter') say('enter')
+      event('BufEnter') event('WinEnter') say('same')
+      vim.cmd.cd('/dev') event('DirChanged') say('moved')")"
+  _assert_eq "nvim setup: a change of the focus asks for the depth again" \
+    "$(printf 'lost: 2 %s\ngained: 3 IS_NVIM=true:1 %s' "${gone//:1/:2}" "$rest")" \
+    "$(_setup_lua "published = {}
+      quick = { nested = true, environment = '' } event('FocusLost') say('lost')
+      quick = here event('FocusGained') say('gained')")"
+  _assert_eq "nvim setup: a slow tmux is asked once more when it answers, for the values of then" \
+    "$(printf 'asking: 2 \nanswer: 3 IS_NVIM=true:2 %s' "$(sed 's/:1/:2/g; s,CWD=/:,CWD=/dev:,' <<<"$rest")")" \
+    "$(_setup_lua "quick = false event('FocusLost') published, asked = {}, { {} }
+      quick = nil event('FocusGained') event('BufEnter') vim.cmd.cd('/dev') event('DirChanged') say('asking')
+      quick = { nested = true, environment = '' } answer(here) say('answer')")"
+  _assert_eq "nvim setup: a tmux that stays slow is not asked for ever" \
+    "$(printf 'first: 2 \nsecond: 2 NVIM_LINK_CWD=/dev:1')" \
+    "$(_setup_lua "event('BufEnter') asked, published = {}, {}
+      quick = nil vim.cmd.cd('/dev') event('DirChanged')
+      answer(here) say('first') answer(here) say('second')")"
+  _assert_eq "nvim setup: a slow tmux is not asked again when the focus is lost, and the last answer counts" \
+    "$(printf 'lost: 3 %s\ntrue\nlate: 3 ' "$gone")" \
+    "$(_setup_lua "event('FocusLost') published = {}
+      quick = nil event('FocusGained') event('FocusLost') say('lost')
+      print(asked[3].cancelled) event('BufEnter') say('late')")"
+  _assert_eq "nvim setup: quitting ends a question that only the exit asked" "$(printf 'left: 2 %s\ntrue' "$gone")" \
+    "$(_setup_lua "published = {} quick = nil event('VimLeave') say('left') print(asked[2].cancelled)")"
+  _assert_eq "nvim setup: without any answer nothing is published, and the next event asks again" \
+    "$(printf 'lost: 2 \nenter: 3 \nanswer: 4 IS_NVIM=true:1 %s' "$rest")" \
+    "$(_setup_lua "ctx.observed = nil quick, published = false, {}
+      event('FocusLost') say('lost')
+      event('FocusGained') say('enter')
+      quick = here event('BufEnter') say('answer')")"
+  _assert_eq "nvim setup: an observe() that answers before it returns leaves no question open" \
+    "$(printf 'enter: 2 %s\nmoved: 3 NVIM_LINK_CWD=/dev:1\nnil' "$rest")" \
+    "$(_setup_lua "published = {}
+      vars.observe = function(_, callback)
+        asked[#asked + 1] = {}
+        callback(here)
+        return { wait = function() return false end, cancel = function() end }
+      end
+      event('BufEnter') say('enter')
+      vim.cmd.cd('/dev') event('DirChanged') say('moved') print(ctx.asking)")"
+  _assert_eq "nvim setup: the host name of tmux is asked for with each new focus" \
+    "$(printf 'one.example\ntwo.example\ntrue')" \
+    "$(_setup_lua "
+      quick = { nested = false, environment = 'one.example' } event('BufEnter')
+      print(ctx.nvim_remote_link_host())
+      quick = { nested = false, environment = 'two.example' } event('FocusLost') event('FocusGained')
+      print(ctx.nvim_remote_link_host())
+      quick = here event('FocusLost') event('FocusGained')
+      print(ctx.nvim_remote_link_host() == vim.uv.os_gethostname():match('^[^.]+'))
+    " SSH_CONNECTION=x)"
+
+  # The same with a program that never answers. The editor must come to the end anyway,
+  # and leave no program behind.
+  _assert_eq "nvim setup: a stuck tmux keeps neither the editor nor a program" "done" \
+    "$(_tmux_lua '' "
+      dofile('$setup_module').setup({
+        opener = { setup = function() end, server = function() return 'sock' end },
+        navigation = { setup = function() end },
+        vscode_focus = { focus = function() end, blur = function() end, dispose = function() end },
+        wezterm_vars = vars,
+      })
+      for _ = 1, 3 do
+        for _, name in ipairs({ 'FocusGained', 'BufEnter', 'FocusLost', 'FocusGained' }) do
+          vim.api.nvim_exec_autocmds(name, {})
+        end
+      end
+      print('done')" FAKE_TMUX_GATE="$fake_tmux/gate")"
+  left=
+  for _ in {1..200}; do
+    left=
+    while read -r pid; do
+      _process_running "$pid" && left+=" $pid"
+    done <"$fake_tmux/log.pid"
+    [[ -n $left ]] || break
+    sleep 0.05
+  done
+  _assert_eq "nvim setup: quitting ends the last question to tmux" "" "$left"
+fi
 
 result=$(_nvim_lua "
   local opener = dofile('$opener_module')

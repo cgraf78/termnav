@@ -368,6 +368,8 @@ mod tests {
                         Err(error) => panic!("waiting for {method}: {error}"),
                     }
                 };
+                // Darwin passes O_NONBLOCK on from the listener, unlike Linux.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(TIMEOUT)).unwrap();
                 let mut line = String::new();
                 BufReader::new(&stream).read_line(&mut line).unwrap();

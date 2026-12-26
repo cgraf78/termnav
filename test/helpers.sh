@@ -52,6 +52,33 @@ _test_style() {
   fi
 }
 
+# Whether a process can still run.
+_process_running() {
+  local pid=$1 stat state
+
+  # `kill -0` also succeeds for a zombie. Minimal container PID 1 processes
+  # do not consistently reap orphaned fixture grandchildren promptly, so an
+  # existence-only probe makes the cleanup assertion depend on the CI image.
+  # The contract under test is that no descendant can still execute or retain
+  # IO after its owned process group is killed; a zombie has already met it.
+  if [[ -r /proc/$pid/stat ]]; then
+    stat=$(<"/proc/$pid/stat") || return 1
+    stat=${stat##*) }
+    state=${stat%% *}
+    [[ $state != Z ]]
+    return
+  fi
+
+  # macOS has no procfs. Its BSD `ps` exposes the same state field, while the
+  # final signal probe preserves compatibility with an unusual ps lacking it.
+  if state=$(ps -o stat= -p "$pid" 2>/dev/null); then
+    state=${state#"${state%%[![:space:]]*}"}
+    [[ -n $state && $state != Z* ]]
+    return
+  fi
+  kill -0 "$pid" 2>/dev/null
+}
+
 # ---------------------------------------------------------------------------
 # Assertions
 # ---------------------------------------------------------------------------

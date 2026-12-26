@@ -20,6 +20,9 @@ local env_vars = {
   remote_link_host = "TERMNAV_REMOTE_LINK_HOST",
 }
 
+-- Longest wait for tmux in one event. It answers in about 10 ms, unless it is stuck.
+local answer_limit_ms = 100
+
 local function source_dir()
   if type(debug) == "table" and type(debug.getinfo) == "function" then
     local info = debug.getinfo(1, "S")
@@ -87,6 +90,13 @@ function M.new(options)
     remote_link_host = nil,
     focused = false,
     focus_generation = 0,
+    -- Whether to publish more than the mark of the editor.
+    described = false,
+    -- The last answer of `wezterm_vars.observe()`, the question that is still open, and
+    -- whether there is anybody to ask.
+    observed = nil,
+    asking = nil,
+    asks = false,
     publish_events = option_list(
       options,
       "publish_events",
@@ -115,10 +125,14 @@ function M.new(options)
     if not vim.env.TMUX then
       return ""
     end
+    if ctx.asks then
+      return ctx.observed and ctx.observed.environment or ""
+    end
 
     -- Managed or persistent remote transports can seed tmux's global env before
     -- nvim starts. That gives already-running shells and editors the same host
     -- identity used by terminal hyperlink generators.
+    -- Without a time limit, so only where observe() cannot ask.
     local output = vim.fn.system({ "tmux", "show-environment", "-g", env_vars.remote_link_host })
     if vim.v.shell_error ~= 0 then
       return ""
@@ -137,51 +151,123 @@ function M.new(options)
       ctx.remote_link_host = ctx.tmux_remote_link_host()
     end
     if ctx.remote_link_host == "" and vim.env.SSH_CONNECTION and vim.env.TMUX then
-      ctx.remote_link_host = vim.fn.system({ "hostname", "-s" }):gsub("%s+$", "")
-      if ctx.remote_link_host == "" then
-        ctx.remote_link_host = vim.fn.system({ "hostname" }):gsub("%s+$", "")
-      end
+      -- As `hostname -s` prints it.
+      ctx.remote_link_host = (vim.uv or vim.loop).os_gethostname():match("^[^.]+") or ""
     end
 
     return ctx.remote_link_host
   end
 
-  function ctx.publish_metadata(batch)
-    if not ctx.focused then
-      return
+  -- The variables of a focused editor, in the order of publication.
+  function ctx.wanted()
+    local wanted = { { user_vars.is_nvim, "true" } }
+    if ctx.described then
+      local remote_host = ctx.nvim_remote_link_host()
+      local cwd = vim.fn.getcwd()
+      vim.list_extend(wanted, {
+        { user_vars.open_socket, ctx.opener.server() },
+        -- Terminal text links are produced relative to the process cwd that printed
+        -- them, not necessarily the active workspace root or WezTerm's stale pane cwd.
+        { user_vars.link_cwd, cwd },
+        { user_vars.remote_link_host, remote_host },
+        { user_vars.remote_cwd, remote_host ~= "" and cwd or "" },
+        -- Direct remote-pane routing sends a tmux command through the visible
+        -- terminal; advertise it only when the remote nvim is actually inside tmux.
+        { user_vars.remote_tmux, remote_host ~= "" and vim.env.TMUX and "true" or "" },
+      })
     end
-    local remote_host = ctx.nvim_remote_link_host()
-    local cwd = vim.fn.getcwd()
-    batch = batch or {}
-
-    ctx.set_user_var(user_vars.open_socket, ctx.opener.server(), batch)
-    -- Terminal text links are produced relative to the process cwd that printed
-    -- them, not necessarily the active workspace root or WezTerm's stale pane cwd.
-    ctx.set_user_var(user_vars.link_cwd, cwd, batch)
-    ctx.set_user_var(user_vars.remote_link_host, remote_host, batch)
-    ctx.set_user_var(user_vars.remote_cwd, remote_host ~= "" and cwd or "", batch)
-    -- Direct remote-pane routing sends a tmux command through the visible
-    -- terminal; advertise it only when the remote nvim is actually inside tmux.
-    ctx.set_user_var(
-      user_vars.remote_tmux,
-      remote_host ~= "" and vim.env.TMUX and "true" or "",
-      batch
-    )
+    return wanted
   end
 
-  function ctx.claim_focus(batch)
+  function ctx.write_wanted(batch)
+    for _, variable in ipairs(ctx.wanted()) do
+      ctx.set_user_var(variable[1], variable[2], batch)
+    end
+  end
+
+  function ctx.is_published()
+    -- The host name is asked for again after each change of the focus.
+    if ctx.described and ctx.remote_link_host == nil then
+      return false
+    end
+    for _, variable in ipairs(ctx.wanted()) do
+      if ctx.published_vars[variable[1]] ~= tostring(variable[2] or "") then
+        return false
+      end
+    end
+    return true
+  end
+
+  -- Ask tmux how to publish. `callback` gets the answer before this returns, unless tmux is
+  -- slow. Returns nil if there is nobody to ask.
+  --
+  -- Why wait at all: tmux drops what a pane sends to the terminal while it has to redraw
+  -- that pane, as after a split, after a change of the focus, and when the editor starts.
+  -- It redraws before it answers, and an editor that waits draws nothing new meanwhile.
+  local function ask(callback)
+    local observe = ctx.wezterm_vars.observe
+    -- Another `observe()` than ours may answer before it returns.
+    local answered = false
+    local asking = observe
+      and observe(env_vars.remote_link_host, function(observed)
+        answered = true
+        ctx.asking, ctx.asks = nil, true
+        ctx.observed = observed
+        callback(observed)
+      end)
+    ctx.asks = asking ~= nil
+    if asking and not answered then
+      ctx.asking = asking
+    end
+    return asking
+  end
+
+  -- Publish what has changed.
+  function ctx.write_changes(again)
+    -- An open question to a slow tmux publishes the values of the moment it is answered.
+    if ctx.asking or ctx.asks and ctx.is_published() then
+      return
+    end
+    local late = false
+    local asking = ask(function(observed)
+      if late and not again then
+        -- The editor has gone on drawing since. Now that tmux answers, ask it once more.
+        ctx.write_changes(true)
+      elseif observed then
+        ctx.write_wanted({ observed = observed })
+      end
+    end)
+    if asking then
+      late = not asking.wait(answer_limit_ms)
+    else
+      ctx.write_wanted({})
+    end
+  end
+
+  function ctx.publish_metadata()
+    if ctx.focused then
+      ctx.described = true
+      ctx.write_changes()
+    end
+  end
+
+  -- Take the focus, without publishing yet.
+  local function take_focus()
     if not ctx.focused then
       ctx.focused = true
       ctx.focus_generation = ctx.focus_generation + 1
       ctx.vscode_focus.focus()
     end
-    ctx.set_user_var(user_vars.is_nvim, "true", batch or {})
+  end
+
+  function ctx.claim_focus()
+    take_focus()
+    ctx.write_changes()
   end
 
   function ctx.publish()
-    local batch = {}
-    ctx.claim_focus(batch)
-    ctx.publish_metadata(batch)
+    take_focus()
+    ctx.publish_metadata()
   end
 
   function ctx.refresh()
@@ -190,7 +276,23 @@ function M.new(options)
   end
 
   function ctx.clear()
+    -- Whoever leaves does not wait twice for a tmux that is slow already, and goes by its
+    -- last answer. No question may stay open: it would publish for an editor without the
+    -- focus, and the program would outlive one that quits.
+    if not ctx.asking then
+      local asking = ask(function() end)
+      if asking then
+        asking.wait(answer_limit_ms)
+      end
+    end
+    if ctx.asking then
+      ctx.asking.cancel()
+      ctx.asking = nil
+    end
     local batch = {}
+    if ctx.asks then
+      batch.observed = ctx.observed or false
+    end
     ctx.focused = false
     ctx.focus_generation = ctx.focus_generation + 1
     ctx.vscode_focus.blur()
