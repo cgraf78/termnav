@@ -74,7 +74,8 @@ function M.new(options)
   options = options or {}
 
   -- Public embedding options: group_name and event lists name editor policy;
-  -- publish_delay_ms bounds startup publication; opener, navigation,
+  -- publish_delay_ms is the time after which start-up and a new focus publish
+  -- again, and a negative one turns that off; opener, navigation,
   -- wezterm_vars, and vscode_focus replace whole collaborators. Keeping
   -- collaborator injection at this boundary avoids exposing protocol internals
   -- as dozens of partially-overridable callbacks.
@@ -270,9 +271,39 @@ function M.new(options)
     ctx.publish_metadata()
   end
 
+  -- Publish everything once more when a change of the focus is over.
+  --
+  -- Two editors in one tmux window share the terminal's variables. tmux tells both of a
+  -- change at the same time, and nothing orders what they write, so the one that lost the
+  -- focus can clear the values that the other has just published.
+  local function publish_again()
+    if not vim.env.TMUX or ctx.publish_delay_ms < 0 then
+      return
+    end
+    local generation = ctx.focus_generation
+    vim.defer_fn(function()
+      -- Without `observe()`, this would hold up the editor once more.
+      if not ctx.asks or ctx.focus_generation ~= generation then
+        return
+      end
+      ctx.published_vars = {}
+      if ctx.asking then
+        -- The answer publishes everything then.
+        return
+      end
+      -- Nobody waits for this one, because tmux has nothing to redraw now.
+      ask(function(observed)
+        if observed then
+          ctx.write_wanted({ observed = observed })
+        end
+      end)
+    end, ctx.publish_delay_ms)
+  end
+
   function ctx.refresh()
     ctx.remote_link_host = nil
     ctx.publish()
+    publish_again()
   end
 
   function ctx.clear()
@@ -313,11 +344,12 @@ function M.new(options)
     ctx.navigation.setup()
     ctx.opener.setup()
     ctx.claim_focus()
+    publish_again()
 
     -- Lazy-loading configs may call setup after VimEnter. Shell preexec normally
     -- marks the pane before nvim starts; this deferred publish covers non-shell
     -- launches and refreshes socket/cwd metadata once nvim has settled.
-    if ctx.publish_delay_ms and ctx.publish_delay_ms >= 0 then
+    if ctx.publish_delay_ms >= 0 then
       local generation = ctx.focus_generation
       vim.defer_fn(function()
         if ctx.focused and ctx.focus_generation == generation then
