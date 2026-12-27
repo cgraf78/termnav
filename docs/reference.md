@@ -691,12 +691,15 @@ Herdr Core frontend. Use `hc-tui --remote HOST` on the Mac to let Termnav's
 image-only clipboard probe wake a verified local hc-tui process with an
 empty bracketed paste. A Core client running on a server through plain SSH
 reads that server's clipboard. On Linux the native client's paste mechanism
-remains in charge. Core v0.1.23 and hc-tui v0.1.58 support live OSC 8 forwarding,
+remains in charge. Core v0.1.23 and hc-tui v0.1.59 support live OSC 8 forwarding,
 but links produced before an attachment may lose their destinations in the
 initial paint. The profile uses native prefixed pane movements and leaves
 Ctrl+h/j/k/l to the program. Source-conditional client focus would be needed
 to extend Neovim split-edge gestures into Core panes. Standard copy mode is
 available; prompt-delimited last-command copy is not a stock hc-tui action.
+The native pane ID display requires hc-tui v0.1.59. The profile's identity
+popup (prefix then `i`) shows the selected terminal's exact ID and the Core
+socket on its machine, including when the TUI is attached remotely.
 To check the installed integration, take a fresh screenshot to the macOS
 clipboard, type `file -- ` in a remote shell pane, and press Ctrl+V. Run
 the command after the image path appears. It should identify a PNG on the

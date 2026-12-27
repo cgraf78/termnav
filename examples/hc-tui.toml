@@ -1,9 +1,13 @@
 # Optional followcat/hc-tui profile for Herdr Core. Merge into a separate
 # client configuration; it uses the same native tab chords as herdr.toml.
 # termnav-hc-native-tabs-v1
+# termnav-hc-profile-v2
+# Native pane IDs require hc-tui 0.1.59 or later.
+ui.show_terminal_id = true
+
 [keys]
-split_vertical = "prefix+%"
-split_horizontal = 'prefix+"'
+split_vertical = ["prefix+%", "prefix+v"]
+split_horizontal = ['prefix+"', "prefix+minus"]
 rename_tab = ["prefix+,", "prefix+shift+t"]
 detach = ["prefix+d", "prefix+q"]
 goto = "prefix+ctrl+a"
@@ -48,3 +52,31 @@ IFS= read -r _
 width = "90%"
 height = "90%"
 persistent = false
+
+# Show the target captured by the keypress, rather than the popup's own ID.
+# The popup runs on the focused terminal's machine, including remote cores.
+[[keys.command]]
+key = "prefix+i"
+type = "popup"
+description = "Show focused Core terminal identity"
+command = '''
+printf 'Focused terminal: %s\n' "${HC_FOCUSED_TERMINAL:-unknown}"
+if [ -n "${HC_FOCUSED_MACHINE:-}" ]; then
+    printf 'Machine: %s\n' "$HC_FOCUSED_MACHINE"
+fi
+printf 'Host: %s\n' "$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf unknown)"
+if [ -n "${HC_SESSION:-}" ]; then
+    printf 'HC_SESSION: %s\n' "$HC_SESSION"
+fi
+printf 'Core socket: %s\n' "${HC_TERMINAL_SOCKET:-unknown}"
+printf '\nPress Enter to close.'
+IFS= read -r _
+'''
+width = "90%"
+height = "50%"
+persistent = false
+
+# Display a hostname when the connected Core advertises os_hostname.
+# Official Core 0.1.23 lacks this capability; use the identity popup there.
+[[ui.tab_bar_right]]
+type = "hostname"

@@ -32,10 +32,48 @@ _assert_contains 'examples: Herdr opens an existing worktree with prefix Alt+o' 
 _assert_file_exists "examples: hc-tui has a separate profile" "$HC_EXAMPLE"
 _assert_contains 'examples: hc-tui uses native pane focus' \
   'focus_pane_left = "prefix+h"' "$(cat "$HC_EXAMPLE")"
+_assert_contains 'examples: hc-tui retains its native split alias' \
+  '"prefix+v"' "$(cat "$HC_EXAMPLE")"
+_assert_contains 'examples: hc-tui retains its native horizontal split alias' \
+  '"prefix+minus"' "$(cat "$HC_EXAMPLE")"
+_assert_contains 'examples: hc-tui displays native terminal IDs' \
+  'ui.show_terminal_id = true' "$(cat "$HC_EXAMPLE")"
+_assert_contains 'examples: hc-tui has a focused-terminal identity popup' \
+  'key = "prefix+i"' "$(cat "$HC_EXAMPLE")"
+_assert_contains 'examples: hc-tui identifies the source rather than popup terminal' \
+  'HC_FOCUSED_TERMINAL' "$(cat "$HC_EXAMPLE")"
 _assert_contains 'examples: hc-tui popups explicitly one-shot' \
   'persistent = false' "$(cat "$HC_EXAMPLE")"
 _assert_not_contains 'examples: hc-tui never invokes Herdr pane API' \
   '--herdr-key' "$(cat "$HC_EXAMPLE")"
+
+# Execute the profile's literal popup command. The three-quote delimiters
+# belong to this checked-in example; the live client parses TOML itself.
+identity_command=$(awk '
+  $0 == "key = \"prefix+i\"" { identity = 1 }
+  identity && $0 == "command = \047\047\047" { command = 1; next }
+  command && $0 == "\047\047\047" { exit }
+  command { print }
+' "$HC_EXAMPLE")
+_identity_output=$(HC_FOCUSED_TERMINAL=t3 HC_TERMINAL_ID=t9 \
+  HC_FOCUSED_MACHINE=example-host HC_SESSION=example \
+  HC_TERMINAL_SOCKET=/tmp/example.sock sh -c "$identity_command" <<<'')
+_assert_contains 'examples: hc-tui popup shows the original focused terminal' \
+  'Focused terminal: t3' "$_identity_output"
+_assert_contains 'examples: hc-tui popup includes the remote machine alias' \
+  'Machine: example-host' "$_identity_output"
+_assert_contains 'examples: hc-tui popup shows the exact socket' \
+  'Core socket: /tmp/example.sock' "$_identity_output"
+_assert_not_contains 'examples: hc-tui popup does not show its own terminal ID' \
+  'Focused terminal: t9' "$_identity_output"
+_identity_output=$(HC_FOCUSED_TERMINAL='' HC_FOCUSED_MACHINE='' HC_SESSION='' \
+  HC_TERMINAL_SOCKET='' sh -c "$identity_command" <<<'')
+_assert_contains 'examples: hc-tui popup handles absent focus' \
+  'Focused terminal: unknown' "$_identity_output"
+_assert_not_contains 'examples: hc-tui popup omits absent session' \
+  'HC_SESSION:' "$_identity_output"
+_assert_not_contains 'examples: hc-tui popup omits absent machine' \
+  'Machine:' "$_identity_output"
 
 _run_lua() {
   if command -v lua >/dev/null 2>&1; then
