@@ -1,6 +1,6 @@
-//! Read-only Herdr Core routing for an exact terminal. The Core owns process
-//! identity, while hc-tui's versioned layout document owns tab membership.
-//! Neither is a safe substitute for the client's directional focus API.
+//! Herdr Core routing for an exact terminal. Core owns process identity;
+//! hc-tui owns directional focus. Client navigation consults only the
+//! captured terminal, leaving fallback and input forwarding to that client.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use super::Direction;
 use crate::process;
 
 const TIMEOUT: Duration = Duration::from_millis(750);
@@ -32,6 +33,7 @@ struct Endpoint {
     path: PathBuf,
     peer: Option<(u32, u64, u64)>,
     deadline: Instant,
+    client: bool,
 }
 
 impl Endpoint {
@@ -60,6 +62,12 @@ impl Endpoint {
         let before = self.stamp()?;
         let mut stream = UnixStream::connect(&self.path).ok()?;
         let pid = super::herdr::peer_pid(&stream)?;
+        // machine.exec launches the helper directly, or through a single
+        // shell for line commands. This must be that specific Core, even
+        // when its own environment belongs to another multiplexer.
+        if self.client && !exec_parent(pid) {
+            return None;
+        }
         let (dev, ino) = self.stamp()?;
         let peer = (pid, dev, ino);
         if before != (dev, ino) || self.peer.is_some_and(|previous| previous != peer) {
@@ -104,6 +112,7 @@ struct Terminal {
     address: String,
     state: String,
     pid: Option<u32>,
+    created_ms: Option<u64>,
     foreground: Option<Foreground>,
     labels: BTreeMap<String, String>,
 }
@@ -248,6 +257,198 @@ fn descendant_of(owner: u32) -> bool {
     false
 }
 
+fn exec_parent(owner: u32) -> bool {
+    let parent = unsafe { libc::getppid() } as u32;
+    // Core gives machine.exec a new process group. If the helper was
+    // launched through sh, it shares that leader's group. An arbitrary
+    // grandparent (for example an outer Core) is not the invoking Core.
+    owner > 1
+        && (owner == parent
+            || (unsafe { libc::getpgrp() } as u32 == parent
+                && process::parent(parent) == Some(owner)))
+}
+
+/// The only successful decisions recognized by the opt-in hc-tui binding.
+/// Keep Forward separate from a confirmed split edge and from uncertainty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub(crate) enum ClientDecision {
+    Handled = 0,
+    Declined = 3,
+    Forward = 4,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ForegroundGroup {
+    id: u32,
+    editors: Vec<(u32, String)>,
+}
+
+struct ClientSource {
+    endpoint: Endpoint,
+    address: String,
+    pid: u32,
+    created_ms: u64,
+}
+
+impl ClientSource {
+    fn captured() -> Option<Self> {
+        let deadline = Instant::now() + BUDGET;
+        let address = env::var("HC_NAV_TERMINAL_ID").ok()?;
+        let pid: u32 = env::var("HC_NAV_TERMINAL_PID").ok()?.parse().ok()?;
+        let created_ms = env::var("HC_NAV_TERMINAL_CREATED_MS").ok()?.parse().ok()?;
+        if !valid_id(&address) || pid <= 1 || created_ms == 0 {
+            return None;
+        }
+        let path = client_socket(pid, &address)?;
+        let mut source = Self {
+            endpoint: Endpoint {
+                path,
+                peer: None,
+                deadline,
+                client: true,
+            },
+            address,
+            pid,
+            created_ms,
+        };
+        source.identity().then_some(source)
+    }
+
+    fn identity(&mut self) -> bool {
+        self.endpoint
+            .terminal(&self.address)
+            .is_some_and(|terminal| {
+                terminal.pid == Some(self.pid) && terminal.created_ms == Some(self.created_ms)
+            })
+    }
+
+    fn foreground(&self) -> Option<ForegroundGroup> {
+        // Core's foreground field is sampled periodically. A key just after
+        // Vim starts must not accidentally escape a stale shell snapshot.
+        let id = process::foreground_group(self.pid)?;
+        let editors = process::group_programs(id)?
+            .into_iter()
+            .filter(|(_, name)| super::herdr::vim(name))
+            .collect();
+        (process::foreground_group(self.pid) == Some(id) && self.endpoint.timeout().is_some())
+            .then_some(ForegroundGroup { id, editors })
+    }
+
+    fn unchanged(&mut self, before: &ForegroundGroup) -> bool {
+        self.identity() && self.foreground().as_ref() == Some(before)
+    }
+}
+
+fn client_socket(pid: u32, address: &str) -> Option<PathBuf> {
+    // The terminal's original launch environment identifies its actual
+    // socket, including a nonstandard path from Core configuration.
+    if let Some((_, values)) =
+        process::parent_environment(pid, &["HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"])
+    {
+        let [id, socket] = values.as_slice() else {
+            return None;
+        };
+        if id.as_deref().is_some_and(|id| id != address) {
+            return None;
+        }
+        if let Some(socket) = socket {
+            let path = PathBuf::from(socket);
+            return path.is_absolute().then_some(path);
+        }
+    }
+    // On macOS a protected system shell may hide its environment. Resolve
+    // exactly one candidate from machine.exec's own Core environment, then
+    // still require the initiating Core's peer credentials and the exact
+    // terminal's PID and creation timestamp before making any decision.
+    // Never query a default server through the hc CLI or scan other sessions.
+    exec_socket()
+}
+
+fn exec_socket() -> Option<PathBuf> {
+    if let Some(socket) = env_path("HC_SOCKET") {
+        return socket.is_absolute().then_some(socket);
+    }
+    // Mirror Core's Unix default endpoint naming. A custom config socket
+    // cannot be inferred when launch metadata and explicit HC_SOCKET are
+    // absent; the candidate's exact initiating peer check will fail closed.
+    let session = env::var_os("HC_SESSION")
+        .unwrap_or_default()
+        .into_string()
+        .ok()?;
+    let runtime = env_path("XDG_RUNTIME_DIR").or_else(|| {
+        let path = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+        path.is_dir().then_some(path)
+    });
+    let state = env_path("XDG_STATE_HOME").or_else(|| Some(env_path("HOME")?.join(".local/state")));
+    standard_socket(&session, runtime, state)
+}
+
+fn standard_socket(
+    session: &str,
+    runtime: Option<PathBuf>,
+    state: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let session = session.trim();
+    let session = if session.is_empty() {
+        "default"
+    } else {
+        session
+    };
+    if session == "."
+        || session == ".."
+        || session
+            .chars()
+            .any(|ch| ch.is_control() || r#"/\:*?"<>|"#.contains(ch))
+    {
+        return None;
+    }
+    let filename = format!("{session}.sock");
+    let path = if let Some(runtime) = runtime {
+        runtime.join("herdr-core").join(filename)
+    } else {
+        state?.join("herdr-core").join(session).join(filename)
+    };
+    path.is_absolute().then_some(path)
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Consult a source captured by hc-tui. Uncertain identities or RPC results
+/// fail closed; there is no shared focus operation or unscoped editor lookup.
+pub(crate) fn consult_client(direction: Direction) -> i32 {
+    match consult(direction) {
+        Some(decision) => decision as i32,
+        None => 1,
+    }
+}
+
+fn consult(direction: Direction) -> Option<ClientDecision> {
+    let mut source = ClientSource::captured()?;
+    let foreground = source.foreground()?;
+    let decision = match foreground.editors.as_slice() {
+        [] => ClientDecision::Declined,
+        [(pid, name)]
+            if Path::new(name)
+                .file_name()
+                .is_some_and(|name| name == "nvim" || name == "nvimdiff") =>
+        {
+            let address = source.address.clone();
+            let path = source.endpoint.path.clone();
+            crate::nvim::open::consult_hc_pane(*pid, &address, &path, direction.as_str(), || {
+                source.unchanged(&foreground)
+            })?
+        }
+        // Other Vim variants own their original control key, as in Herdr.
+        _ => ClientDecision::Forward,
+    };
+    source.unchanged(&foreground).then_some(decision)
+}
+
 /// Resolve the caller's own foreground editor or one unique foreground editor
 /// in the exact same local hc-tui tab. No server autostart, global focus,
 /// remote source guesses, or unscoped file-open fallback is permitted.
@@ -265,6 +466,7 @@ fn file_editor_at(address: String, path: PathBuf) -> Option<(u32, String, PathBu
         path,
         peer: None,
         deadline: Instant::now() + BUDGET,
+        client: false,
     };
     let source = endpoint.terminal(&address)?;
     if !descendant_of(source.pid?) {
@@ -472,5 +674,27 @@ mod tests {
             assert!(!valid_id(id));
         }
         assert!(valid_id("t1z"));
+    }
+
+    #[test]
+    fn standard_socket_uses_named_runtime_or_default_state_path() {
+        assert_eq!(
+            standard_socket(" work ", Some("/runtime".into()), Some("/state".into())),
+            Some("/runtime/herdr-core/work.sock".into())
+        );
+        assert_eq!(
+            standard_socket("", None, Some("/state".into())),
+            Some("/state/herdr-core/default/default.sock".into())
+        );
+        assert_eq!(
+            standard_socket("work", None, Some("/state".into())),
+            Some("/state/herdr-core/work/work.sock".into())
+        );
+        assert_eq!(
+            standard_socket("../work", None, Some("/state".into())),
+            None
+        );
+        assert_eq!(standard_socket("work", None, Some("relative".into())), None);
+        assert_eq!(standard_socket("work", None, None), None);
     }
 }

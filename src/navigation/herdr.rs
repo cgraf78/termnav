@@ -344,7 +344,7 @@ fn valid_pane(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn vim(name: &str) -> bool {
+pub(crate) fn vim(name: &str) -> bool {
     matches!(
         Path::new(name).file_name().and_then(|name| name.to_str()),
         Some("nvim" | "vim" | "vi" | "gvim" | "view" | "vimdiff" | "nvimdiff")

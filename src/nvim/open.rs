@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HERDR_TAB_RPC_BUDGET: Duration = Duration::from_millis(120);
-const HERDR_TAB_COMMIT: &str = "termnav_herdr_tab_commit";
+const EDITOR_RPC_BUDGET: Duration = Duration::from_millis(120);
+const HC_EDITOR_RPC_BUDGET: Duration = Duration::from_millis(250);
 
 /// User-facing invocation mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -446,6 +446,16 @@ fn state_directory() -> Option<PathBuf> {
 /// Connect once to the editor identified as foreground in the Herdr pane.
 /// Its scoped registration is only a candidate until we verify the peer.
 fn scoped_editor(backend: &[u8], pid: u32, pane: &str, socket: &Path) -> Option<(UnixStream, u32)> {
+    scoped_editor_with(backend, pid, pane, socket, foreground_editor_owns)
+}
+
+fn scoped_editor_with(
+    backend: &[u8],
+    pid: u32,
+    pane: &str,
+    socket: &Path,
+    owns: impl Fn(u32, u32) -> bool,
+) -> Option<(UnixStream, u32)> {
     let registry = state_directory()?.join("registry");
     let scoped = registry.join("panes").join(registry_key([
         backend,
@@ -461,7 +471,7 @@ fn scoped_editor(backend: &[u8], pid: u32, pane: &str, socket: &Path) -> Option<
         .filter_map(|socket| {
             let stream = UnixStream::connect(socket).ok()?;
             let peer = crate::navigation::herdr::peer_pid(&stream)?;
-            foreground_editor_owns(peer, pid).then_some((stream, peer))
+            owns(peer, pid).then_some((stream, peer))
         })
         .collect::<Vec<_>>();
     if sockets.len() != 1 {
@@ -534,14 +544,100 @@ pub(crate) fn consult_herdr_tab(
     direction: &str,
 ) -> Option<crate::navigation::Outcome> {
     let (stream, peer) = scoped_editor(b"herdr", pid, pane, herdr_socket)?;
+    match consult_editor(
+        stream,
+        peer,
+        EditorConsultation {
+            pane,
+            socket: herdr_socket,
+            action,
+            direction,
+            callback: "return _G.termnav_herdr_tab(...)",
+            commit: "termnav_herdr_tab_commit",
+            budget: EDITOR_RPC_BUDGET,
+        },
+        |_| true,
+    )? {
+        0 => Some(crate::navigation::Outcome::Handled),
+        3 => Some(crate::navigation::Outcome::Declined),
+        _ => None,
+    }
+}
+
+/// Consult a scoped Core foreground Neovim. An editor without a Termnav
+/// callback retains its own key bindings via raw forwarding; a failed RPC
+/// after trying the callback is uncertain and must not trigger any fallback.
+pub(crate) fn consult_hc_pane(
+    pid: u32,
+    pane: &str,
+    socket: &Path,
+    direction: &str,
+    mut validate: impl FnMut() -> bool,
+) -> Option<crate::navigation::hc::ClientDecision> {
+    use crate::navigation::hc::ClientDecision;
+
+    let Some((stream, peer)) = scoped_editor_with(b"hc", pid, pane, socket, foreground_ui_owns)
+    else {
+        return Some(ClientDecision::Forward);
+    };
+    match consult_editor(
+        stream,
+        peer,
+        EditorConsultation {
+            pane,
+            socket,
+            action: "pane-select",
+            direction,
+            callback: "local callback = _G.termnav_hc_pane; return callback and callback(...) or 4",
+            commit: "termnav_hc_pane_commit",
+            // The source proof includes a fresh terminal and process-group
+            // check before the commit. On macOS that can need a bounded ps.
+            budget: HC_EDITOR_RPC_BUDGET,
+        },
+        |peer| foreground_ui_owns(peer, pid) && validate(),
+    )? {
+        0 => Some(ClientDecision::Handled),
+        3 => Some(ClientDecision::Declined),
+        4 => Some(ClientDecision::Forward),
+        _ => None,
+    }
+}
+
+fn foreground_ui_owns(peer: u32, foreground: u32) -> bool {
+    // Neovim 0.10+ may put its RPC server into a new session as the direct
+    // child of the foreground TUI. Requiring that server's process group
+    // would reject ordinary editors. Do not accept arbitrary descendants:
+    // a nested editor running in a Neovim terminal is another input layer.
+    peer == foreground || crate::process::parent(peer) == Some(foreground)
+}
+
+struct EditorConsultation<'a> {
+    pane: &'a str,
+    socket: &'a Path,
+    action: &'a str,
+    direction: &'a str,
+    callback: &'a str,
+    commit: &'a str,
+    budget: Duration,
+}
+
+fn consult_editor(
+    stream: UnixStream,
+    peer: u32,
+    request: EditorConsultation<'_>,
+    mut validate: impl FnMut(u32) -> bool,
+) -> Option<u8> {
+    if !validate(peer) {
+        return None;
+    }
     // Send and receive on the attested socket, rather than reopening a
     // pathname that could now refer to a different peer.
-    let deadline = Instant::now() + HERDR_TAB_RPC_BUDGET;
+    let deadline = Instant::now() + request.budget;
     let issued = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_micros();
-    let expires = issued.checked_add(HERDR_TAB_RPC_BUDGET.as_micros())?;
+    let expires = issued.checked_add(request.budget.as_micros())?;
     let mut reader = BufReader::new(stream).take(4096);
     let set_budget = |stream: &UnixStream| {
         let remaining = deadline.checked_duration_since(Instant::now())?;
@@ -570,29 +666,29 @@ pub(crate) fn consult_herdr_tab(
         return None;
     }
     set_budget(reader.get_ref().get_ref())?;
-    let request = (
+    let message = (
         0_u8,
         EXEC_ID,
         "nvim_exec_lua",
         (
-            "return _G.termnav_herdr_tab(...)",
+            request.callback,
             (
                 peer,
-                pane,
-                herdr_socket.to_str()?,
-                action,
-                direction,
+                request.pane,
+                request.socket.to_str()?,
+                request.action,
+                request.direction,
                 u64::try_from(issued).ok()?,
                 u64::try_from(expires).ok()?,
                 channel,
-                HERDR_TAB_COMMIT,
+                request.commit,
             ),
         ),
     );
     reader
         .get_mut()
         .get_mut()
-        .write_all(&rmp_serde::to_vec(&request).ok()?)
+        .write_all(&rmp_serde::to_vec(&message).ok()?)
         .ok()?;
 
     #[derive(serde::Deserialize)]
@@ -601,12 +697,14 @@ pub(crate) fn consult_herdr_tab(
         Commit(u8, u32, String, [(); 0]),
         Reply(u8, u32, (), u8),
     }
-    use crate::navigation::Outcome;
     let status = match rmp_serde::from_read::<_, EditorMessage>(&mut reader).ok()? {
-        EditorMessage::Commit(0, id, method, []) if method == HERDR_TAB_COMMIT => {
-            // Before changing tabs, Neovim asks this same live channel to
+        EditorMessage::Commit(0, id, method, []) if method == request.commit => {
+            // Before changing focus, Neovim asks this same live channel to
             // confirm. A callback already queued inside Neovim cannot
             // commit after our helper exited without that confirmation.
+            if !validate(peer) {
+                return None;
+            }
             set_budget(reader.get_ref().get_ref())?;
             let ack = (1_u8, id, (), true);
             reader
@@ -619,9 +717,9 @@ pub(crate) fn consult_herdr_tab(
             if !matches!(reply, (1, EXEC_ID, (), 0)) {
                 return None;
             }
-            Outcome::Handled
+            0
         }
-        EditorMessage::Reply(1, EXEC_ID, (), 3) => Outcome::Declined,
+        EditorMessage::Reply(1, EXEC_ID, (), status @ (3 | 4)) => status,
         _ => return None,
     };
     (Instant::now() < deadline).then_some(status)

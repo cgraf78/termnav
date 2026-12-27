@@ -209,6 +209,106 @@ test("inner tmux stays in charge inside a Core terminal", function()
   equal(#jobs, 0, "no Core request is made")
 end)
 
+local function hc_context()
+  vim.env.TERM_PROGRAM = "ghostty"
+  vim.env.HC_TERMINAL_ID = "t1"
+  vim.env.HC_TERMINAL_SOCKET = "/tmp/termnav-hc.sock"
+  local ctx = fake_context()
+  ctx.setup()
+  local function consult(direction, overrides)
+    overrides = overrides or {}
+    local seconds, micros = (vim.uv or vim.loop).gettimeofday()
+    local now = seconds * 1000000 + micros
+    return ctx.hc_pane(
+      overrides.pid or vim.fn.getpid(),
+      overrides.pane or "t1",
+      overrides.socket or "/tmp/termnav-hc.sock",
+      "pane-select",
+      direction,
+      now - 1000,
+      overrides.expires or now + 1000000,
+      1,
+      "commit"
+    )
+  end
+  return consult
+end
+
+test("Core consultation selects the adjacent Neovim window after commit", function()
+  local consult = hc_context()
+  vim.cmd("vsplit")
+  vim.cmd("wincmd h")
+  local before, commits = vim.api.nvim_get_current_win(), 0
+  local saved = vim.rpcrequest
+  vim.rpcrequest = function(channel, method)
+    equal(channel, 1, "reply on the initiating channel")
+    equal(method, "commit", "commit method")
+    commits = commits + 1
+    return true
+  end
+  equal(consult("right"), 0, "local split owns key")
+  truthy(vim.api.nvim_get_current_win() ~= before, "split should change")
+  equal(commits, 1, "exactly one editor commit")
+  vim.rpcrequest = saved
+end)
+
+test("Core consultation declines an actual split edge without a commit", function()
+  local consult = hc_context()
+  local before = vim.api.nvim_get_current_win()
+  local saved = vim.rpcrequest
+  vim.rpcrequest = function()
+    error("edge must not commit")
+  end
+  equal(consult("left"), 3, "outer client owns split edge")
+  equal(vim.api.nvim_get_current_win(), before, "edge should not change editor")
+  vim.rpcrequest = saved
+end)
+
+test("Core consultation rejects expired and wrong-terminal requests", function()
+  local consult = hc_context()
+  equal(consult("left", { pid = vim.fn.getpid() + 1 }), 1, "wrong editor")
+  equal(consult("left", { pane = "t2" }), 1, "wrong source")
+  equal(consult("left", { socket = "/tmp/other.sock" }), 1, "wrong Core socket")
+  equal(consult("left", { expires = 1 }), 1, "expired request")
+end)
+
+test("Core consultation forwards a user mapping and an insert-mode key", function()
+  local consult = hc_context()
+  vim.keymap.set("n", "<C-h>", function() end, { buffer = true })
+  equal(consult("left"), 4, "buffer key owns control chord")
+  vim.keymap.del("n", "<C-h>", { buffer = true })
+  local saved = vim.fn.mode
+  vim.fn.mode = function()
+    return "i"
+  end
+  equal(consult("right"), 4, "insert mode receives original key")
+  vim.fn.mode = saved
+end)
+
+test("Core consultation forwards keys in the embedded fzf terminal", function()
+  local consult = hc_context()
+  local saved = vim.fn.mode
+  vim.fn.mode = function()
+    return "t"
+  end
+  vim.bo.filetype = "fzf"
+  equal(consult("left"), 4, "fzf must receive original key")
+  vim.fn.mode = saved
+end)
+
+test("Core consultation rejects a changed source window while committing", function()
+  local consult = hc_context()
+  vim.cmd("vsplit")
+  vim.cmd("wincmd h")
+  local saved = vim.rpcrequest
+  vim.rpcrequest = function()
+    vim.cmd("wincmd l")
+    return true
+  end
+  equal(consult("right"), 1, "stale source must not move again")
+  vim.rpcrequest = saved
+end)
+
 for _, direction in ipairs({ "left", "down", "up", "right" }) do
   test("SSH editor edge routes " .. direction .. " through its parent relay", function()
     vim.env.TERMNAV_PARENT_RELAY = "/tmp/termnav-test-relay.sock"

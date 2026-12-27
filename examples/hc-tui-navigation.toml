@@ -1,0 +1,31 @@
+# termnav-hc-pane-navigation-v1
+# Append only with an hc-tui build supporting the navigate command type.
+# The originating client owns directional focus at a split edge and raw keys.
+
+[[keys.command]]
+key = "ctrl+h"
+type = "navigate"
+direction = "left"
+command = "termnav hc-client left"
+description = "Navigate left"
+
+[[keys.command]]
+key = "ctrl+j"
+type = "navigate"
+direction = "down"
+command = "termnav hc-client down"
+description = "Navigate down"
+
+[[keys.command]]
+key = "ctrl+k"
+type = "navigate"
+direction = "up"
+command = "termnav hc-client up"
+description = "Navigate up"
+
+[[keys.command]]
+key = "ctrl+l"
+type = "navigate"
+direction = "right"
+command = "termnav hc-client right"
+description = "Navigate right"

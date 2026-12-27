@@ -693,9 +693,31 @@ empty bracketed paste. A Core client running on a server through plain SSH
 reads that server's clipboard. On Linux the native client's paste mechanism
 remains in charge. Core v0.1.23 and hc-tui v0.1.59 support live OSC 8 forwarding,
 but links produced before an attachment may lose their destinations in the
-initial paint. The profile uses native prefixed pane movements and leaves
-Ctrl+h/j/k/l to the program. Source-conditional client focus would be needed
-to extend Neovim split-edge gestures into Core panes. Standard copy mode is
+initial paint. The stock profile uses native prefixed pane movements and leaves
+Ctrl+h/j/k/l to the program. With an hc-tui build supporting
+`type = "navigate"`, append
+[hc-tui-navigation.toml](../examples/hc-tui-navigation.toml) to enable direct
+Ctrl+h/j/k/l. Each gesture consults Termnav on the focused machine through
+Core's `machine.exec`. The client supplies the captured terminal's local
+ID, root PID, and creation timestamp. `termnav hc-client DIRECTION`
+verifies these against that terminal's launch socket, the initiating Core,
+and its live foreground process group. If a platform hides the root
+process environment, the helper uses the explicit Core socket or standard
+session endpoint from the exec environment and requires the same exact
+Core and terminal identity. Set `HC_SOCKET` when a custom socket path could
+otherwise be undiscoverable. A scoped Neovim RPC can move an
+adjacent split after a bounded commit; a confirmed editor edge or non-editor
+foreground returns 3 for native client focus. Other Vim bindings, unmapped
+Neovim, insert mode, and embedded fzf receive the original key (exit 4).
+A handled split returns 0; uncertain source identity or RPC failure returns
+
+1. The originating frontend must fence each completion to its captured
+focus and terminal instance. Termnav never changes shared Core focus or
+layout, and editor-originated keys still handle local splits only. Install
+Termnav and its Neovim integration on each machine where the TUI opens
+terminals.
+
+Standard copy mode is
 available; prompt-delimited last-command copy is not a stock hc-tui action.
 The native pane ID display requires hc-tui v0.1.59. The profile's identity
 popup (prefix then `i`) shows the selected terminal's exact ID and the Core
