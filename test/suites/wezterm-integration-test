@@ -174,8 +174,10 @@ shell_vars="$TERMNAV_ROOT/lib/termnav/shell/wezterm-vars.sh"
 shell_tmux_mock=$(_tmpdir)/mock-bin
 shell_tmux_log=$(_tmpdir)/tmux-queries.log
 mkdir -p "$shell_tmux_mock"
-cat >"$shell_tmux_mock/tmux" <<'EOF'
-#!/usr/bin/env bash
+# The PTY probes below use env -i, which removes Termux's LD_PRELOAD
+# interpreter path shim. Use the suite's known Bash path for mock tools.
+printf '#!%s\n' "$BASH" >"$shell_tmux_mock/tmux"
+cat >>"$shell_tmux_mock/tmux" <<'EOF'
 printf '%s\n' "$*" >>"${TERMNAV_TMUX_QUERY_LOG:-/dev/null}"
 if [[ "$*" == "show-environment -g TERMNAV_REMOTE_LINK_HOST" ]]; then
   if [[ -n "${TMUX_MOCK_REMOTE_LINK_HOST:-}" ]]; then
@@ -207,8 +209,8 @@ fi
 printf '%s\n' "${TMUX_MOCK_TERMNAME:-tmux-256color}"
 EOF
 chmod +x "$shell_tmux_mock/tmux"
-cat >"$shell_tmux_mock/hostname" <<'EOF'
-#!/usr/bin/env bash
+printf '#!%s\n' "$BASH" >"$shell_tmux_mock/hostname"
+cat >>"$shell_tmux_mock/hostname" <<'EOF'
 printf '%s\n' "$*" >>"${TERMNAV_HOSTNAME_QUERY_LOG:-/dev/null}"
 printf '%s\n' "${TERMNAV_HOSTNAME_MOCK_VALUE:-remote.example}"
 EOF
