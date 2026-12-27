@@ -8,6 +8,7 @@ const HELP: &str = r#"usage: termnav <command> [arguments]
 
 commands:
   navigate   route pane and tab navigation
+  hc-client  consult the focused Core terminal for client-local navigation
   relay      communicate across terminal boundaries
   ssh        run an SSH session with Termnav relay transport
   link-host  print the host represented by the current terminal context
@@ -56,6 +57,7 @@ where
             Ok(2)
         }
         "navigate" => crate::commands::navigate::run(&arguments[1..], stdout, stderr),
+        "hc-client" => crate::commands::navigate::hc_client(&arguments[1..], stderr),
         "relay" => crate::commands::relay::run(&arguments[1..], stdout, stderr),
         "ssh" => crate::commands::ssh::run(&arguments[1..]),
         // Link identity belongs to the terminal context, not to any one link
@@ -149,6 +151,21 @@ mod tests {
         );
         assert!(stdout.is_empty());
         assert!(!stderr.is_empty());
+    }
+
+    #[test]
+    fn hc_client_rejects_invalid_gestures() {
+        for arguments in [
+            vec!["hc-client"],
+            vec!["hc-client", "next"],
+            vec!["hc-client", "left", "extra"],
+        ] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            assert_eq!(run(arguments, &mut stdout, &mut stderr).unwrap(), 2);
+            assert!(stdout.is_empty());
+            assert!(!stderr.is_empty());
+        }
     }
 
     #[test]

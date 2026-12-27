@@ -181,6 +181,7 @@ function M.new(options)
   local generation = 0
   local tmux_was_last = false
   local continuation
+  local pane_mappings = { n = {}, t = {} }
 
   local function report(message)
     -- Navigation errors should be visible, but notifications are deliberately
@@ -277,8 +278,8 @@ function M.new(options)
 
   function ctx.route(action, direction)
     if in_hc() then
-      -- Core's layout belongs to its attached frontend. Until it exposes
-      -- source-conditional focus, keep these native frontend gestures local.
+      -- Any outer Core focus belongs to the frontend that captured the key;
+      -- an editor-originated request has no such client identity.
       return false
     end
     local herdr = in_herdr()
@@ -523,6 +524,75 @@ function M.new(options)
     return navigate(direction) == false and 1 or 0
   end
 
+  -- Consult only the source editor for a gesture captured by hc-tui. The
+  -- frontend alone may continue its own directional focus on a split edge.
+  -- Unmanaged bindings and modes retain the original key.
+  function ctx.hc_pane(pid, pane, socket, action, direction, issued, expires, channel, commit)
+    local function eligible()
+      local seconds, micros = (vim.uv or vim.loop).gettimeofday()
+      local now = seconds * 1000000 + micros
+      return in_hc()
+        and vim.fn.getpid() == pid
+        and vim.env.HC_TERMINAL_ID == pane
+        and vim.env.HC_TERMINAL_SOCKET == socket
+        and now >= issued
+        and now < expires
+    end
+    local spec = pane_directions[direction]
+    if
+      not eligible()
+      or action ~= "pane-select"
+      or spec == nil
+      or type(channel) ~= "number"
+      or type(commit) ~= "string"
+    then
+      return 1
+    end
+    local mode = vim.fn.mode()
+    local function owns_key()
+      local callback = pane_mappings[mode] and pane_mappings[mode][direction]
+      return callback ~= nil
+        and vim.fn.maparg(spec.key, mode, false, true).callback == callback
+        and not (mode == "t" and vim.bo.filetype == "fzf")
+    end
+    if not owns_key() then
+      return 4
+    end
+    local window, buffer = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+    local neighbor = vim.fn.win_getid(vim.fn.winnr(spec.window))
+    if neighbor == window then
+      return 3
+    end
+    -- Like the Herdr tab consultation, the editor may be processing queued
+    -- input after the originating request expired. Commit only while that
+    -- recipient is still alive and the original editor focus is intact.
+    local ok, confirmed = pcall(vim.rpcrequest, channel, commit)
+    if
+      not ok
+      or confirmed ~= true
+      or not eligible()
+      or mode ~= vim.fn.mode()
+      or not owns_key()
+      or window ~= vim.api.nvim_get_current_win()
+      or buffer ~= vim.api.nvim_get_current_buf()
+      or neighbor ~= vim.fn.win_getid(vim.fn.winnr(spec.window))
+    then
+      return 1
+    end
+    -- An RPC window command can select another window directly even in
+    -- terminal-job mode. Resume job mode in another terminal destination,
+    -- matching the actual Ctrl key mapping's leave/restore semantics.
+    local moved = pcall(vim.cmd, "wincmd " .. spec.window)
+    if moved and vim.api.nvim_get_current_win() == neighbor then
+      tmux_was_last = false
+      if mode == "t" and vim.bo.buftype == "terminal" then
+        vim.cmd("startinsert")
+      end
+      return 0
+    end
+    return 1
+  end
+
   local function keycode(keys)
     -- nvim_replace_termcodes is the stable API across every Neovim release
     -- Termnav supports. Using it directly also avoids a version branch in this
@@ -565,6 +635,10 @@ function M.new(options)
       -- selene: allow(global_usage)
       _G.termnav_herdr_tab = ctx.herdr_tab
     end
+    if in_hc() then
+      -- selene: allow(global_usage)
+      _G.termnav_hc_pane = ctx.hc_pane
+    end
 
     for direction, spec in pairs(pane_directions) do
       local selected_direction = direction
@@ -573,12 +647,23 @@ function M.new(options)
       vim.keymap.set("n", plug, function()
         ctx.pane(selected_direction)
       end, { silent = true })
-      vim.keymap.set("n", spec.key, function()
+      pane_mappings.n[direction] = function()
         ctx.pane(selected_direction)
-      end, { desc = "Navigate " .. selected_direction, silent = true })
-      vim.keymap.set("t", spec.key, function()
+      end
+      vim.keymap.set(
+        "n",
+        spec.key,
+        pane_mappings.n[direction],
+        { desc = "Navigate " .. selected_direction, silent = true }
+      )
+      pane_mappings.t[direction] = function()
         return ctx.terminal_key(selected_direction)
-      end, { desc = "Navigate " .. selected_direction, expr = true, silent = true })
+      end
+      vim.keymap.set("t", spec.key, pane_mappings.t[direction], {
+        desc = "Navigate " .. selected_direction,
+        expr = true,
+        silent = true,
+      })
       vim.keymap.set("n", move_key, function()
         ctx.pane_move(selected_direction)
       end, { desc = "Move pane " .. selected_direction, silent = true })

@@ -58,6 +58,19 @@ struct Continuation {
     scope: Option<Scope>,
 }
 
+/// Consult the captured Core terminal on its own host. The invoking client
+/// owns both directional focus and forwarding the original key.
+pub fn hc_client(arguments: &[OsString], stderr: &mut dyn Write) -> io::Result<i32> {
+    if arguments.len() == 1
+        && let Some(direction) = arguments[0].to_str()
+        && let Ok(direction) = Direction::parse(Action::PaneSelect, direction)
+    {
+        return Ok(crate::navigation::hc::consult_client(direction));
+    }
+    writeln!(stderr, "usage: termnav hc-client left|down|up|right")?;
+    Ok(2)
+}
+
 /// Parse and execute one navigation request.
 pub fn run(
     arguments: &[OsString],

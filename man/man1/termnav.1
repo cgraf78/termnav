@@ -5,6 +5,9 @@ termnav \- route terminal navigation, focus, links, and editor opens
 .B termnav navigate
 .RI [ options ] " ACTION DIRECTION"
 .br
+.B termnav hc-client
+.I left|down|up|right
+.br
 .B termnav relay send
 .I ACTION DIRECTION
 .RI [ options ]
@@ -129,6 +132,20 @@ or
 it asks only the foreground Neovim in the captured pane. An unambiguous
 decline returns 3. Uncertainty returns 1 and must not trigger another target.
 This flag never changes tabs in the Herdr server or in an outer terminal.
+.TP
+.B hc-client left|down|up|right
+Consult the foreground application on the machine hosting the captured
+terminal, for an opt-in hc-tui navigation command. Requires its
+.BR HC_NAV_TERMINAL_ID ,
+.BR HC_NAV_TERMINAL_PID ,
+and
+.B HC_NAV_TERMINAL_CREATED_MS
+environment. The helper validates the actual local Core socket, exact
+terminal instance, and live foreground process group.
+Exit 0 means Neovim handled the split, 3 means the capturing client should
+try its native directional focus, and 4 means it should forward the original
+key. Exit 1 is an uncertain or failed request. This helper never changes
+Core layout or focus.
 .TP
 .B relay send
 Uses pane-select, tab-select, and tab-move with their navigation directions and

@@ -363,6 +363,94 @@ pub fn parent_environment(pid: u32, names: &[&str]) -> Option<(u32, Vec<Option<S
     parse_parent_environment(&String::from_utf8(output.stdout).ok()?, names)
 }
 
+/// Read the live foreground process group of a terminal's root process.
+/// Multiplexer terminal records may lag actual shell job-control transitions.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn foreground_group(root: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{root}/stat")).ok()?;
+    let (_, _, foreground) = process_groups(&stat)?;
+    (foreground > 1).then_some(foreground)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process_groups(stat: &str) -> Option<(&str, u32, u32)> {
+    // The command may contain spaces and parentheses. Fields after the last
+    // ')' begin with state, ppid, pgrp, session, tty_nr, then tpgid.
+    let (_, body) = stat.split_once('(')?;
+    let (name, fields) = body.rsplit_once(')')?;
+    let mut fields = fields.split_whitespace();
+    let group = fields.nth(2)?.parse().ok()?;
+    let foreground = fields.nth(2)?.parse::<i32>().ok()?.max(0) as u32;
+    Some((name, group, foreground))
+}
+
+/// Read the live foreground process group of a terminal's root process.
+#[cfg(target_os = "macos")]
+pub(crate) fn foreground_group(root: u32) -> Option<u32> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(root).ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (read == size && info.e_tpgid > 1 && info.e_tpgid <= i32::MAX as u32).then_some(info.e_tpgid)
+}
+
+/// Return each process name in the given foreground group, including editors
+/// wrapped by a shell or launcher sharing the same process group.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn group_programs(group: u32) -> Option<Vec<(u32, String)>> {
+    let mut programs = Vec::new();
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        // Processes may exit between the directory listing and the stat read.
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        if let Some((name, pgid, foreground)) = process_groups(&stat)
+            && pgid == group
+            && foreground == group
+        {
+            programs.push((pid, name.to_owned()));
+        }
+    }
+    programs.sort_unstable();
+    (!programs.is_empty()).then_some(programs)
+}
+
+/// Return each process name in the given foreground group on macOS.
+#[cfg(target_os = "macos")]
+pub(crate) fn group_programs(group: u32) -> Option<Vec<(u32, String)>> {
+    let mut command = Command::new("ps");
+    command.args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "comm="]);
+    let output = output_timeout_limited(&mut command, Duration::from_millis(250), 2 << 20).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut programs = Vec::new();
+    for line in std::str::from_utf8(&output.stdout).ok()?.lines() {
+        let line = line.trim_start();
+        let (pid, rest) = line.split_once(char::is_whitespace)?;
+        let (pgid, name) = rest.trim_start().split_once(char::is_whitespace)?;
+        if pgid.parse::<i32>().ok()? == group as i32 {
+            programs.push((pid.parse().ok()?, name.trim_start().to_owned()));
+        }
+    }
+    programs.sort_unstable();
+    (!programs.is_empty()).then_some(programs)
+}
+
 /// Confirm a live process still owns the tty captured with its route identity.
 #[must_use]
 pub fn tty_matches(pid: u32, expected: &str) -> bool {
@@ -496,6 +584,24 @@ mod tests {
     #[cfg(target_os = "macos")]
     use super::environment_from_ps;
     use super::{output_timeout_draining, parse_environment, parse_parent_environment, pipe};
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn proc_foreground_groups_keep_parentheses_and_distinguish_background() {
+        assert_eq!(
+            super::process_groups("42 (nvim ) wrapper) S 7 12 5 123 12"),
+            Some(("nvim ) wrapper", 12, 12))
+        );
+        assert_eq!(
+            super::process_groups("42 (shell) S 7 42 5 123 12"),
+            Some(("shell", 42, 12))
+        );
+        assert_eq!(
+            super::process_groups("42 (detached) S 7 42 5 0 -1"),
+            Some(("detached", 42, 0))
+        );
+        assert_eq!(super::process_groups("42 (partial) S 7 42"), None);
+    }
 
     #[test]
     fn bounded_output_drains_pipes_before_the_child_exits() {

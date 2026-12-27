@@ -17,6 +17,7 @@ NVIM_EXAMPLE="$TERMNAV_ROOT/examples/nvim.lua"
 TMUX_EXAMPLE="$TERMNAV_ROOT/examples/tmux.conf"
 HERDR_EXAMPLE="$TERMNAV_ROOT/examples/herdr.toml"
 HC_EXAMPLE="$TERMNAV_ROOT/examples/hc-tui.toml"
+HC_NAV_EXAMPLE="$TERMNAV_ROOT/examples/hc-tui-navigation.toml"
 DETECTOR_EXAMPLE="$TERMNAV_ROOT/examples/tmux-follow/extensions.d/example-ticket.sh"
 TERMNAV_BINARY=${TERMNAV_TEST_BINARY:-$TERMNAV_ROOT/target/release/termnav}
 TERMNAV_BINARY_DIR=$(cd -- "$(dirname -- "$TERMNAV_BINARY")" && pwd -P)
@@ -32,6 +33,15 @@ _assert_contains 'examples: Herdr opens an existing worktree with prefix Alt+o' 
 _assert_file_exists "examples: hc-tui has a separate profile" "$HC_EXAMPLE"
 _assert_contains 'examples: hc-tui uses native pane focus' \
   'focus_pane_left = "prefix+h"' "$(cat "$HC_EXAMPLE")"
+_assert_file_exists 'examples: opt-in hc-tui navigation profile' "$HC_NAV_EXAMPLE"
+_assert_contains 'examples: hc-tui navigation has a compatibility marker' \
+  '# termnav-hc-pane-navigation-v1' "$(cat "$HC_NAV_EXAMPLE")"
+_assert_eq 'examples: hc-tui navigation configures four direct gestures' \
+  4 "$(grep -c '^type = "navigate"$' "$HC_NAV_EXAMPLE")"
+for _direction in left down up right; do
+  _assert_contains "examples: hc-tui uses source-conditional $_direction consultation" \
+    "command = \"termnav hc-client $_direction\"" "$(cat "$HC_NAV_EXAMPLE")"
+done
 _assert_contains 'examples: hc-tui retains its native split alias' \
   '"prefix+v"' "$(cat "$HC_EXAMPLE")"
 _assert_contains 'examples: hc-tui retains its native horizontal split alias' \

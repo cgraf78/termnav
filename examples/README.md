@@ -98,8 +98,16 @@ Select it with `HERDR_CONFIG_PATH` when launching followcat/hc-tui. It uses
 the same tab, split, worktree and popup gestures as the Herdr example, and
 keeps the native `v` and `-` split aliases. Use the prefix then `h`, `j`, `k`
 or `l` for directional terminal focus. Ctrl+h/j/k/l still switch between
-Neovim splits. Crossing from an editor to another Core terminal requires the
-native prefixed keys, since hc-tui owns pane focus.
+Neovim splits. The native prefixed keys are available to cross between
+Core terminals.
+
+For a build of hc-tui that supports the `navigate` custom command type,
+append [hc-tui-navigation.toml](hc-tui-navigation.toml) to this profile to
+enable direct Ctrl+h/j/k/l with editor splits first and client-native pane
+focus at the boundary. Install Termnav and its Neovim integration on the
+machine hosting the terminal. The optional snippet relies on that client's
+source-bound gesture protocol and should be selected only with a compatible
+build.
 
 hc-tui 0.1.59 or later displays native terminal IDs on visible pane borders
 and single-pane tabs. On older versions, omit `ui.show_terminal_id` to avoid
