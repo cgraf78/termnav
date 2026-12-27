@@ -15,8 +15,12 @@ esac
 # Both jobs use the fleet's actual pin and verify its platform-specific digest.
 lock=$(mktemp)
 trap 'rm -f -- "$lock"' EXIT
+# GitHub at times refuses a runner for longer than a few seconds. Curl doubles
+# its wait from one second, about two minutes in all; a missing file still fails
+# at once.
 fetch() {
-  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 "$@"
+  curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+    --connect-timeout 10 --retry 7 --retry-max-time 180 "$@"
 }
 fetch -o "$lock" https://raw.githubusercontent.com/cgraf78/dotfiles/main/.config/shdeps/hooks.d/herdr-build.lock
 read -r version repo tag extra <"$lock"
