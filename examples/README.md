@@ -95,10 +95,22 @@ and is not enabled by this profile.
 
 Merge [hc-tui.toml](hc-tui.toml) into a dedicated hc-tui configuration.
 Select it with `HERDR_CONFIG_PATH` when launching followcat/hc-tui. It uses
-the same tab, split, worktree and popup gestures as the Herdr example. Use the
-prefix then `h`, `j`, `k` or `l` for directional terminal focus. Ctrl+h/j/k/l
-still switch between Neovim splits. Crossing from an editor to another Core
-terminal requires the native prefixed keys, since hc-tui owns pane focus.
+the same tab, split, worktree and popup gestures as the Herdr example, and
+keeps the native `v` and `-` split aliases. Use the prefix then `h`, `j`, `k`
+or `l` for directional terminal focus. Ctrl+h/j/k/l still switch between
+Neovim splits. Crossing from an editor to another Core terminal requires the
+native prefixed keys, since hc-tui owns pane focus.
+
+hc-tui 0.1.59 or later displays native terminal IDs on visible pane borders
+and single-pane tabs. On older versions, omit `ui.show_terminal_id` to avoid
+an unknown-key notice. Prefix then Ctrl+A opens the native navigator, whose
+selected terminal's detail line includes its ID. Prefix then `i` opens a
+one-shot popup on the focused terminal's machine displaying its ID, actual
+hostname, `HC_SESSION` when set, and the Core socket. The socket identifies
+the actual Core even when a custom socket or inherited session variable is
+used. The tab bar can show a hostname when the Core advertises `os_hostname`;
+official Core 0.1.23 lacks that capability. hc-tui also does not render
+configured tab bar commands or dynamically interpolate the session name.
 
 An outer WezTerm tab binding can use `routes.is_hc(pane)` to give the
 client its native tab keys. Launch the frontend with
