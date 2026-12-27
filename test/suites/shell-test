@@ -143,6 +143,37 @@ _assert_eq "file-link mode: tmux keeps routed links for a WSL WezTerm client" "r
     TERMNAV_TEST_CLIENT_PID="$wsl_wezterm_client_pid" \
     TERMNAV_FILE_LINKS_PROC_ROOT="$probe_proc")"
 
+# Core shells can inherit a TMUX socket and pane from the shell that started
+# their server. Do not consult that client for the native terminal's policy.
+core_query_log="$probe_root/core-tmux-queries.log"
+: >"$core_query_log"
+core_link_env=(
+  'TMUX=/tmp/stale-tmux,1,0'
+  TMUX_PANE=%9
+  TERMNAV_TEST_CLIENT_PID="$vscode_client_pid"
+  TERMNAV_FILE_LINKS_PROC_ROOT="$probe_proc"
+  TERMNAV_TEST_TMUX_LOG="$core_query_log"
+)
+_assert_eq "file-link mode: Core ignores a leaked plain tmux client" "rich" \
+  "$(_probe_file_link_mode "${core_link_env[@]}" TERM_PROGRAM=ghostty \
+    HC_TERMINAL_ID=t1 HC_TERMINAL_SOCKET=/tmp/core.sock)"
+_assert_eq "file-link mode: Core honors its own explicit plain marker" "plain" \
+  "$(_probe_file_link_mode "${core_link_env[@]}" TERM_PROGRAM=ghostty \
+    HC_TERMINAL_ID=t1 HC_TERMINAL_SOCKET=/tmp/core.sock TERMNAV_FILE_LINKS_PLAIN=1)"
+_assert_eq "file-link mode: partial Core identity does not route to tmux" "rich" \
+  "$(_probe_file_link_mode "${core_link_env[@]}" TERM_PROGRAM=ghostty HC_TERMINAL_ID='')"
+_assert_eq "file-link mode: Core socket marker alone avoids stale tmux" "rich" \
+  "$(_probe_file_link_mode "${core_link_env[@]}" TERM_PROGRAM=ghostty HC_TERMINAL_SOCKET=/tmp/core.sock)"
+_assert_file_content "file-link mode: no inherited tmux client inspection in Core" '' "$core_query_log"
+
+_assert_eq "file-link mode: genuine nested tmux keeps its own client policy" "plain" \
+  "$(_probe_file_link_mode "${core_link_env[@]}" TERM_PROGRAM=tmux \
+    HC_TERMINAL_ID=t1 HC_TERMINAL_SOCKET=/tmp/core.sock)"
+_assert_eq "file-link mode: unmarked Ghostty retains existing tmux client policy" "plain" \
+  "$(_probe_file_link_mode "${core_link_env[@]}" TERM_PROGRAM=ghostty)"
+_assert_eq "file-link mode: both non-Core cases inspect their tmux clients" "2" \
+  "$(wc -l <"$core_query_log" | tr -d ' ')"
+
 _probe_file_link_trace() {
   # The child enables xtrace only after receiving its isolated environment, so
   # a sentinel can appear solely if provider internals retain unrecognized

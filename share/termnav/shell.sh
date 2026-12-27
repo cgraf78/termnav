@@ -123,6 +123,10 @@ _termnav_wezterm_active() {
 }
 
 _termnav_wezterm_set_user_var() {
+  # Core's attached frontend owns its presentation. Do not wrap user vars
+  # through an inherited tmux or overwrite the outer client's context.
+  _termnav_shell_in_core && return 0
+
   case "$1" in
     IS_NVIM)
       [[ "${_termnav_wezterm_sent_IS_NVIM:-0}" == 1 && "${_termnav_wezterm_last_IS_NVIM-}" == "$2" ]] && return
@@ -224,7 +228,7 @@ _termnav_wezterm_remote_link_host_get() {
     fi
   fi
 
-  if [[ -n "${TMUX:-}" ]]; then
+  if [[ -n "${TMUX:-}" ]] && ! _termnav_shell_in_core; then
     # Some persistent remote transports do not expose SSH_CONNECTION. Their
     # landing helpers can seed tmux's global env so already-running shells can
     # still publish the same host identity that local link routing uses. Read

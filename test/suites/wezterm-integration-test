@@ -174,8 +174,10 @@ shell_vars="$TERMNAV_ROOT/lib/termnav/shell/wezterm-vars.sh"
 shell_tmux_mock=$(_tmpdir)/mock-bin
 shell_tmux_log=$(_tmpdir)/tmux-queries.log
 mkdir -p "$shell_tmux_mock"
-cat >"$shell_tmux_mock/tmux" <<'EOF'
-#!/usr/bin/env bash
+# The PTY probes below use env -i, which removes Termux's LD_PRELOAD
+# interpreter path shim. Use the suite's known Bash path for mock tools.
+printf '#!%s\n' "$BASH" >"$shell_tmux_mock/tmux"
+cat >>"$shell_tmux_mock/tmux" <<'EOF'
 printf '%s\n' "$*" >>"${TERMNAV_TMUX_QUERY_LOG:-/dev/null}"
 if [[ "$*" == "show-environment -g TERMNAV_REMOTE_LINK_HOST" ]]; then
   if [[ -n "${TMUX_MOCK_REMOTE_LINK_HOST:-}" ]]; then
@@ -207,8 +209,8 @@ fi
 printf '%s\n' "${TMUX_MOCK_TERMNAME:-tmux-256color}"
 EOF
 chmod +x "$shell_tmux_mock/tmux"
-cat >"$shell_tmux_mock/hostname" <<'EOF'
-#!/usr/bin/env bash
+printf '#!%s\n' "$BASH" >"$shell_tmux_mock/hostname"
+cat >>"$shell_tmux_mock/hostname" <<'EOF'
 printf '%s\n' "$*" >>"${TERMNAV_HOSTNAME_QUERY_LOG:-/dev/null}"
 printf '%s\n' "${TERMNAV_HOSTNAME_MOCK_VALUE:-remote.example}"
 EOF
@@ -390,6 +392,87 @@ for test_shell in "bash --noprofile --norc" "zsh -f"; do
 done
 
 shell_integration="$TERMNAV_ROOT/share/termnav/shell.sh"
+
+# A Core terminal can inherit a tmux server and its last published hostname.
+# Its own SSH transport is still a usable fallback; there is no reason to
+# consult the old tmux or send that server's WezTerm passthrough frames.
+core_prompt_env=(
+  'TMUX=/tmp/stale-tmux,1,0' TMUX_PANE=%9
+  HC_TERMINAL_ID=t1 HC_TERMINAL_SOCKET=/tmp/core.sock
+  TMUX_MOCK_REMOTE_LINK_HOST=tmux.example
+  TERMNAV_HOSTNAME_MOCK_VALUE=ssh.example
+  'SSH_CONNECTION=client 1000 server 22'
+  TERMNAV_TMUX_QUERY_LOG="$shell_tmux_log"
+  PATH="$shell_tmux_mock:$PATH"
+  SHELL_INTEGRATION="$shell_integration"
+)
+for test_shell in bash zsh; do
+  case "$test_shell" in
+    bash) test_shell_command=(bash --noprofile --norc) ;;
+    zsh) test_shell_command=(zsh -f) ;;
+  esac
+  : >"$shell_tmux_log"
+  # shellcheck disable=SC2016 # Variables expand in the selected child shell.
+  core_prompt_output=$(env "${core_prompt_env[@]}" TERM_PROGRAM=ghostty \
+    TERMNAV_REMOTE_LINK_HOST=old.example _TERMNAV_REMOTE_LINK_HOST_DISCOVERED=old.example \
+    "${test_shell_command[@]}" -c '
+      source "$SHELL_INTEGRATION"
+      _termnav_wezterm_precmd
+      printf "host=%s\n" "${TERMNAV_REMOTE_LINK_HOST:-}"
+      printf "marker=%s\n" "${_TERMNAV_REMOTE_LINK_HOST_DISCOVERED:-}"
+    ')
+  _assert_eq "shell integration: $test_shell Core discovers its own SSH host" \
+    $'host=ssh.example\nmarker=ssh.example' "$core_prompt_output"
+  _assert_file_content "shell integration: $test_shell Core never queries leaked tmux" '' "$shell_tmux_log"
+
+  # shellcheck disable=SC2016 # Variables expand in the selected child shell.
+  core_explicit_output=$(env "${core_prompt_env[@]}" TERM_PROGRAM=ghostty \
+    TERMNAV_REMOTE_LINK_HOST=explicit.example _TERMNAV_REMOTE_LINK_HOST_DISCOVERED='' \
+    "${test_shell_command[@]}" -c '
+      source "$SHELL_INTEGRATION"
+      _termnav_wezterm_precmd
+      printf "%s\n" "$TERMNAV_REMOTE_LINK_HOST"
+    ')
+  _assert_eq "shell integration: $test_shell Core preserves an explicit host" explicit.example "$core_explicit_output"
+  _assert_file_content "shell integration: $test_shell Core explicit host avoids stale tmux" '' "$shell_tmux_log"
+
+  # shellcheck disable=SC2016 # Variables expand in the selected child shell.
+  core_local_output=$(env "${core_prompt_env[@]}" TERM_PROGRAM=ghostty SSH_CONNECTION='' \
+    TERMNAV_REMOTE_LINK_HOST=old.example _TERMNAV_REMOTE_LINK_HOST_DISCOVERED=old.example \
+    "${test_shell_command[@]}" -c '
+      source "$SHELL_INTEGRATION"
+      _termnav_wezterm_precmd
+      printf "host=%s\n" "${TERMNAV_REMOTE_LINK_HOST:-}"
+      printf "marker=%s\n" "${_TERMNAV_REMOTE_LINK_HOST_DISCOVERED:-}"
+    ')
+  _assert_eq "shell integration: $test_shell local Core clears an inherited discovered host" \
+    $'host=\nmarker=' "$core_local_output"
+  _assert_file_content "shell integration: $test_shell local Core avoids stale tmux" '' "$shell_tmux_log"
+
+  # shellcheck disable=SC2016 # Variables expand in the selected child shell.
+  nested_output=$(env "${core_prompt_env[@]}" TERM_PROGRAM=tmux \
+    TERMNAV_REMOTE_LINK_HOST='' _TERMNAV_REMOTE_LINK_HOST_DISCOVERED='' \
+    "${test_shell_command[@]}" -c '
+      source "$SHELL_INTEGRATION"
+      _termnav_wezterm_precmd
+      printf "%s\n" "$TERMNAV_REMOTE_LINK_HOST"
+    ')
+  _assert_eq "shell integration: $test_shell nested tmux still discovers its own host" tmux.example "$nested_output"
+  _assert_contains "shell integration: $test_shell nested tmux queries its own context" \
+    'show-environment -g TERMNAV_REMOTE_LINK_HOST' "$(cat "$shell_tmux_log")"
+done
+
+: >"$shell_tmux_log"
+_assert_eq 'link-host: native Core uses the SSH hostname, not inherited tmux' ssh.example \
+  "$(env "${core_prompt_env[@]}" TERM_PROGRAM=ghostty TERMNAV_REMOTE_LINK_HOST='' "$termnav" link-host)"
+_assert_eq 'link-host: native Core keeps an explicit override' explicit.example \
+  "$(env "${core_prompt_env[@]}" TERM_PROGRAM=ghostty TERMNAV_REMOTE_LINK_HOST=explicit.example "$termnav" link-host)"
+_assert_file_content 'link-host: Core avoids inherited tmux queries' '' "$shell_tmux_log"
+_assert_eq 'link-host: nested tmux still uses its own hostname' tmux.example \
+  "$(env "${core_prompt_env[@]}" TERM_PROGRAM=tmux TERMNAV_REMOTE_LINK_HOST='' "$termnav" link-host)"
+_assert_file_content 'link-host: nested tmux queries its own environment' \
+  'show-environment -g TERMNAV_REMOTE_LINK_HOST' "$shell_tmux_log"
+
 for test_shell in bash zsh; do
   case "$test_shell" in
     bash) test_shell_command=(bash --noprofile --norc) ;;
@@ -2537,6 +2620,21 @@ EOF
     $'\033]1337;SetUserVar=TERMNAV_HERDR_TABS=\007' "$_pty_after_source"
   _assert_contains "shell integration: outer prompt clears an interrupted Core mark" \
     $'\033]1337;SetUserVar=TERMNAV_HC_TABS=\007' "$_pty_after_source"
+
+  : >"$shell_tmux_log"
+  _core_pty_output=$(
+    _with_pty env -i HOME="$HOME" "${core_prompt_env[@]}" TERM_PROGRAM=ghostty \
+      "${BASH:-bash}" "$_pty_probe" 2>/dev/null
+  )
+  _assert_contains 'shell integration: native Core pty runs the prompt hook' PRECMD-DONE "$_core_pty_output"
+  _assert_not_contains 'shell integration: native Core pty emits no outer WezTerm metadata' SetUserVar "$_core_pty_output"
+  _assert_file_content 'shell integration: native Core pty avoids stale tmux' '' "$shell_tmux_log"
+  _nested_pty_output=$(
+    _with_pty env -i HOME="$HOME" "${core_prompt_env[@]}" TERM_PROGRAM=tmux \
+      "${BASH:-bash}" "$_pty_probe" 2>/dev/null
+  )
+  _assert_contains 'shell integration: nested tmux pty publishes tmux metadata' \
+    'SetUserVar=TERMNAV_TMUX=dHJ1ZQ==' "$_nested_pty_output"
 else
   echo "  - skipping pty publish test (python3 unavailable)"
 fi
