@@ -701,7 +701,11 @@ Ctrl+h/j/k/l. Each gesture consults Termnav on the focused machine through
 Core's `machine.exec`. The client supplies the captured terminal's local
 ID, root PID, and creation timestamp. `termnav hc-client DIRECTION`
 verifies these against that terminal's launch socket, the initiating Core,
-and its live foreground process group. A scoped Neovim RPC can move an
+and its live foreground process group. If a platform hides the root
+process environment, the helper uses the explicit Core socket or standard
+session endpoint from the exec environment and requires the same exact
+Core and terminal identity. Set `HC_SOCKET` when a custom socket path could
+otherwise be undiscoverable. A scoped Neovim RPC can move an
 adjacent split after a bounded commit; a confirmed editor edge or non-editor
 foreground returns 3 for native client focus. Other Vim bindings, unmapped
 Neovim, insert mode, and embedded fzf receive the original key (exit 4).

@@ -6,7 +6,7 @@ use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -25,8 +25,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_launch_identity(true)
+    }
+
+    fn with_launch_identity(has_identity: bool) -> Self {
         let root = common::socket_root();
-        let socket = root.join("core.sock");
+        let runtime = root.join("herdr-core");
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+        let socket = runtime.join("x.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         // The unsigned fixture executable remains inspectable even where
@@ -51,11 +57,12 @@ impl Fixture {
             .open(tty)
             .unwrap();
         let mut terminal = common::environment_fixture();
-        terminal
-            .env_clear()
-            .env("HC_TERMINAL_ID", "t1")
-            .env("HC_TERMINAL_SOCKET", &socket)
-            .stdin(Stdio::from(slave));
+        terminal.env_clear().stdin(Stdio::from(slave));
+        if has_identity {
+            terminal
+                .env("HC_TERMINAL_ID", "t1")
+                .env("HC_TERMINAL_SOCKET", &socket);
+        }
         unsafe {
             terminal.pre_exec(|| {
                 if libc::setsid() < 0
@@ -91,15 +98,23 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_termnav"));
+        self.source_env(&mut command);
+        command.args(["hc-client", "right"]);
+        command
+    }
+
+    fn source_env(&self, command: &mut Command) {
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("XDG_STATE_HOME", &self.root)
             .env("HC_NAV_TERMINAL_ID", "t1")
             .env("HC_NAV_TERMINAL_PID", self.terminal.0.id().to_string())
-            .env("HC_NAV_TERMINAL_CREATED_MS", "42")
-            .args(["hc-client", "right"]);
-        command
+            .env("HC_NAV_TERMINAL_CREATED_MS", "42");
+    }
+
+    fn socket_path(&self) -> PathBuf {
+        self.root.join("herdr-core/x.sock")
     }
 
     fn run(&self, mut command: Command, records: &[Value]) -> (i32, usize) {
@@ -115,6 +130,10 @@ impl Fixture {
                         .unwrap();
                     let mut line = String::new();
                     BufReader::new(&stream).read_line(&mut line).unwrap();
+                    if line.is_empty() {
+                        // An unattested peer is rejected before a request.
+                        continue;
+                    }
                     let request: Value = serde_json::from_str(&line).unwrap();
                     assert_eq!(request["method"], "terminal.get");
                     assert_eq!(request["params"], json!({"terminal": "t1"}));
@@ -174,7 +193,118 @@ fn terminal_id_must_match_its_launch_identity() {
     let fixture = Fixture::new();
     let mut command = fixture.command();
     command.env("HC_NAV_TERMINAL_ID", "t2");
+    command.env("HC_SOCKET", fixture.socket_path());
     assert_eq!(fixture.run(command, &[]), (1, 0));
+}
+
+#[test]
+fn protected_shell_fallback_uses_only_attested_exec_socket_and_terminal() {
+    let fixture = Fixture::with_launch_identity(false);
+    let mut command = fixture.command();
+    command.env("HC_SOCKET", fixture.socket_path());
+    let record = fixture.record();
+    assert_eq!(
+        fixture.run(command, &[record.clone(), record.clone()]),
+        (3, 2)
+    );
+    let mut changed = record;
+    changed["pid"] = json!(fixture.terminal.0.id() + 1);
+    let mut command = fixture.command();
+    command.env("HC_SOCKET", fixture.socket_path());
+    assert_eq!(fixture.run(command, &[changed]), (1, 1));
+}
+
+#[test]
+fn protected_shell_fallback_resolves_the_named_runtime_candidate() {
+    let fixture = Fixture::with_launch_identity(false);
+    let mut command = fixture.command();
+    command
+        .env("HC_SESSION", "x")
+        .env("XDG_RUNTIME_DIR", &fixture.root);
+    let record = fixture.record();
+    assert_eq!(fixture.run(command, &[record.clone(), record]), (3, 2));
+    let mut command = fixture.command();
+    command
+        .env("HC_SESSION", "../x")
+        .env("XDG_RUNTIME_DIR", &fixture.root);
+    assert_eq!(fixture.run(command, &[]), (1, 0));
+}
+
+#[test]
+fn fallback_rejects_an_outer_grandparent_that_did_not_launch_the_exec_group() {
+    let fixture = Fixture::with_launch_identity(false);
+    let mut command = Command::new(common::fixture_shell());
+    fixture.source_env(&mut command);
+    // Prevent tail-call exec: an ordinary shell below the socket owner is
+    // not machine.exec's dedicated process-group leader.
+    command
+        .env("HC_SOCKET", fixture.socket_path())
+        .args(["-c", "\"$1\" hc-client right; exit $?", "sh"])
+        .arg(env!("CARGO_BIN_EXE_termnav"));
+    assert_eq!(fixture.run(command, &[]), (1, 0));
+
+    // Core's actual machine.exec shell sets a dedicated group, so the same
+    // socket owner is valid when it directly launched that exec group.
+    let mut command = Command::new(common::fixture_shell());
+    fixture.source_env(&mut command);
+    command
+        .process_group(0)
+        .env("HC_SOCKET", fixture.socket_path())
+        .args(["-c", "\"$1\" hc-client right; exit $?", "sh"])
+        .arg(env!("CARGO_BIN_EXE_termnav"));
+    let record = fixture.record();
+    assert_eq!(fixture.run(command, &[record.clone(), record]), (3, 2));
+}
+
+#[test]
+fn inherited_socket_owned_by_a_different_core_receives_no_request() {
+    let fixture = Fixture::with_launch_identity(false);
+    let foreign_socket = fixture.root.join("foreign.sock");
+    let mut peer = OwnedChild(
+        Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("TERMNAV_FOREIGN_CORE_SOCKET", &foreign_socket)
+            .args(["--ignored", "--exact", "foreign_core_peer"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::symlink_metadata(&foreign_socket).is_ok_and(|m| m.file_type().is_socket()) {
+        assert!(Instant::now() < deadline, "foreign peer did not bind");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut command = fixture.command();
+    command.env("HC_SOCKET", &foreign_socket);
+    assert_eq!(fixture.run(command, &[]), (1, 0));
+    assert!(peer.0.wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "owned fixture that must reject all JSON requests"]
+fn foreign_core_peer() {
+    let socket = std::env::var_os("TERMNAV_FOREIGN_CORE_SOCKET").unwrap();
+    let listener = UnixListener::bind(socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (stream, _) = loop {
+        match listener.accept() {
+            Ok(stream) => break stream,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "no connection to foreign peer");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("foreign peer accept: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).unwrap();
+    assert!(line.is_empty(), "foreign Core received a JSON request");
 }
 
 #[test]
