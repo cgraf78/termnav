@@ -14,7 +14,7 @@ pub fn remote_host() -> Option<String> {
         return Some(value);
     }
 
-    if std::env::var_os("TMUX").is_some() {
+    if std::env::var_os("TMUX").is_some() && !crate::navigation::hc::in_pane() {
         let mut command = Command::new("tmux");
         command.args(["show-environment", "-g", "TERMNAV_REMOTE_LINK_HOST"]);
         if let Ok(output) = process::output_timeout(&mut command, Duration::from_secs(2))

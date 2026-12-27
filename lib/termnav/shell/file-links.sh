@@ -6,6 +6,13 @@
 # links. Consumers can therefore choose only presentation policy; Termnav keeps
 # terminal/client discovery and its platform fallbacks in one reusable place.
 
+_termnav_shell_in_core() {
+  # A native Core terminal can inherit an outer tmux environment. Its
+  # immediate terminal owns routing, even if Core's identity is only
+  # partially present. A nested tmux sets TERM_PROGRAM to tmux instead.
+  [[ ${TERM_PROGRAM:-} == ghostty && -n ${HC_TERMINAL_ID+x}${HC_TERMINAL_SOCKET+x} ]]
+}
+
 _termnav_file_links_env_has_plain_marker() {
   local env_text
   env_text=$'\n'"$1"$'\n'
@@ -106,7 +113,7 @@ _termnav_file_links_tmux_client_needs_plain_output() {
 }
 
 _termnav_file_links_need_plain_output_uncached() {
-  if [[ -n "${TMUX:-}" ]]; then
+  if [[ -n "${TMUX:-}" ]] && ! _termnav_shell_in_core; then
     _termnav_file_links_tmux_client_needs_plain_output
     return
   fi
