@@ -4,10 +4,10 @@ mod common;
 
 use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -124,12 +124,7 @@ impl Fixture {
         loop {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(1)))
-                        .unwrap();
-                    let mut line = String::new();
-                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let line = read_request(&stream);
                     if line.is_empty() {
                         // An unattested peer is rejected before a request.
                         continue;
@@ -159,6 +154,30 @@ impl Fixture {
                 }
                 Err(error) => panic!("fixture Core socket: {error}"),
             }
+        }
+    }
+}
+
+fn read_request(stream: &UnixStream) -> String {
+    // Darwin may reject setting a socket timeout after the peer closed.
+    // Poll a nonblocking read, as the Herdr fixture does, so even rejected
+    // connections prove that no request bytes were sent.
+    stream.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        match reader.read_line(&mut line) {
+            Ok(_) => return line,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("reading Core fixture request: {error}"),
         }
     }
 }
@@ -265,8 +284,8 @@ fn inherited_socket_owned_by_a_different_core_receives_no_request() {
             .env_clear()
             .env("TERMNAV_FOREIGN_CORE_SOCKET", &foreign_socket)
             .args(["--ignored", "--exact", "foreign_core_peer"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
@@ -278,7 +297,21 @@ fn inherited_socket_owned_by_a_different_core_receives_no_request() {
     let mut command = fixture.command();
     command.env("HC_SOCKET", &foreign_socket);
     assert_eq!(fixture.run(command, &[]), (1, 0));
-    assert!(peer.0.wait().unwrap().success());
+    let status = peer.0.wait().unwrap();
+    let mut diagnostics = String::new();
+    peer.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut diagnostics)
+        .unwrap();
+    peer.0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut diagnostics)
+        .unwrap();
+    assert!(status.success(), "foreign peer failed: {diagnostics}");
 }
 
 #[test]
@@ -298,12 +331,7 @@ fn foreign_core_peer() {
             Err(error) => panic!("foreign peer accept: {error}"),
         }
     };
-    stream.set_nonblocking(false).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(1)))
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line).unwrap();
+    let line = read_request(&stream);
     assert!(line.is_empty(), "foreign Core received a JSON request");
 }
 
