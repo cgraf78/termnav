@@ -95,6 +95,31 @@ case "$seen" in
   *PATH=*) _pass "test isolation: a clean start keeps the listed variables" ;;
   *) _fail "test isolation: a clean start keeps the listed variables" ;;
 esac
+# A suite of an ordinary user cannot become root, nothing changes for root, and
+# every suite starts. Stand-ins for the user and for setpriv show it on every
+# system, whoever runs this test.
+started=$(_tmpdir)
+sed 's/EUID/PROBE_UID/' "$TERMNAV_TEST_DIR/clean-env.sh" >"$started/clean-env.sh"
+printf '. "%s" || exit 1\necho started\n' "$started/clean-env.sh" >"$started/suite"
+start_as() { PROBE_UID=$1 PATH=$started:$PATH "$BASH" "$started/suite" 2>&1; }
+# shellcheck disable=SC2016 # for the stand-in
+printf '#!/bin/sh\necho "setpriv $1" >&2\nshift\nexec "$@"\n' >"$started/setpriv"
+chmod +x "$started/setpriv"
+_assert_eq "test isolation: a user's suite starts without new privileges" $'setpriv --no-new-privs\nstarted' \
+  "$(start_as 1000)"
+_assert_eq "test isolation: a suite that root starts is left alone" started \
+  "$(start_as 0)"
+printf '#!/bin/sh\nexit 1\n' >"$started/setpriv"
+_assert_eq "test isolation: a suite starts where setpriv is refused" started \
+  "$(start_as 1000)"
+if ((EUID == 0)); then
+  : # Nothing changes for root.
+elif setpriv --no-new-privs env >/dev/null 2>&1 && grep -q '^NoNewPrivs:' "/proc/$$/status"; then
+  _assert_eq "test isolation: this suite cannot gain privileges" 1 \
+    "$(awk '$1 == "NoNewPrivs:" { print $2 }' "/proc/$$/status")"
+else
+  echo "  SKIP: no setpriv that works here, so a suite could become root"
+fi
 unclean=""
 for suite in "$TERMNAV_TEST_DIR"/suites/*-test; do
   # shellcheck disable=SC2016 # the text of the command, not its result
