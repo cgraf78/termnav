@@ -147,6 +147,10 @@ def main() -> None:
             literal = root / "report:2026"
             plain.write_text("neighbor\n")
             literal.write_text("".join(f"line {i}\n" for i in range(30)))
+            indented = root / "indented"
+            indented.write_text("one\n  two\n")
+            odd = root / "a[b] {c}* 5%#1 $HOME 'x'"
+            odd.write_text("odd\n")
             driver = root / "route.lua"
             driver.write_text("""
 local request = vim.json.decode(vim.env.LINK_REQUEST)
@@ -247,8 +251,23 @@ assert(routes.open_uri(nil, pane, request.uri) == false, 'URI was not handled')
                 opened(f"nvim-open://{literal}:12:3", router, literal, 12, 3)
                 opened(f"nvim-remote://localhost{literal}:12:3", router, literal, 12, 3)
                 opened(f"nvim-remote://{hostname}{literal}:12:3", router, literal, 12, 3)
+                # A line after the end, and an indented one.
+                opened(f"nvim-open://{literal}:99:0", router, literal, 30)
+                opened(f"nvim-open://{indented}:2:0", router, indented, 2)
+                # A name is no pattern.
+                opened(odd.as_uri(), router, odd)
                 # The file URI keeps its literal suffix even after disappearance.
                 opened((root / "missing:2026").as_uri(), router, root / "missing:2026")
+
+            # Without a folder, a name is one in the folder of the editor.
+            (registry / "current").write_text(socket + "\n")
+            plus = root / "+plus"
+            plus.write_text("plus\n")
+            run([binary, "nvim", "open", "link", plus.name, "", "terminal"])
+            deadline = time.monotonic() + 3
+            while (actual := state()) != ("function", str(plus), 1, 1):
+                assert time.monotonic() < deadline, actual
+                time.sleep(0.01)
 
             # Model an unavailable hostname command while preserving platform
             # wrappers' support programs and loader environment (e.g. Termux).

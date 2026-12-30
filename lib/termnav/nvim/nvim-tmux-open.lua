@@ -521,7 +521,8 @@ local function resolve(path, base_cwd, source)
     return join(base, path)
   end
 
-  return path
+  -- A full path: a name without a folder is one in the folder of the editor.
+  return join(vim.fn.getcwd(), path)
 end
 
 function M.open_now(path, line, col, base_cwd, source)
@@ -541,9 +542,19 @@ function M.open_now(path, line, col, base_cwd, source)
     vim.api.nvim_set_current_win(win)
   end
 
-  vim.cmd("edit +" .. line .. " " .. vim.fn.fnameescape(path))
-  if col > 0 then
-    pcall(vim.api.nvim_win_set_cursor, 0, { line, col - 1 })
+  -- Exactly this path: a name is no pattern.
+  local before = vim.api.nvim_buf_get_name(0)
+  local ok, err =
+    pcall(vim.cmd, { cmd = "edit", args = { path }, magic = { file = false, bar = false } })
+  -- After the question about a swap file, the file is open and there is an error as well.
+  if ok or vim.api.nvim_buf_get_name(0) ~= before then
+    vim.api.nvim_win_set_cursor(0, { math.min(line, vim.api.nvim_buf_line_count(0)), 0 })
+    if col > 0 then
+      pcall(vim.api.nvim_win_set_cursor, 0, { line, col - 1 })
+    end
+  end
+  if not ok then
+    error(err, 0)
   end
 
   return true
