@@ -163,6 +163,7 @@ pub fn run(arguments: &[OsString]) -> io::Result<i32> {
             &local_socket,
         );
     }
+    process::end_like(status);
     Ok(process::status_code(status))
 }
 

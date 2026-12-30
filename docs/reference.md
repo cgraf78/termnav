@@ -710,8 +710,7 @@ adjacent split after a bounded commit; a confirmed editor edge or non-editor
 foreground returns 3 for native client focus. Other Vim bindings, unmapped
 Neovim, insert mode, and embedded fzf receive the original key (exit 4).
 A handled split returns 0; uncertain source identity or RPC failure returns
-
-1. The originating frontend must fence each completion to its captured
+status 1. The originating frontend must fence each completion to its captured
 focus and terminal instance. Termnav never changes shared Core focus or
 layout, and editor-originated keys still handle local splits only. Install
 Termnav and its Neovim integration on each machine where the TUI opens

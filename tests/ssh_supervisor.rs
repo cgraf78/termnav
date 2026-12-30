@@ -77,6 +77,41 @@ fn enhanced_login_uses_one_session_and_local_only_cleanup() {
 }
 
 #[test]
+fn an_interrupted_session_ends_like_ssh_itself() {
+    use std::os::unix::process::ExitStatusExt;
+
+    // A shell stops a loop only when its child died of the signal.
+    for (name, number) in [("INT", 2), ("TERM", 15), ("HUP", 1)] {
+        let (root, binary, log, _cleanup) = fixture();
+        fs::create_dir(root.join("runtime")).expect("create XDG runtime root");
+        let script = fs::read_to_string(&binary).expect("read the fixture");
+        let interrupted = format!("{script}[[ $kind == CANCEL ]] || kill -{name} $$\n");
+        common::write_executable(&binary, &interrupted);
+
+        let output = Command::new(env!("CARGO_BIN_EXE_termnav"))
+            .args(["ssh", "-t", "duo.example.invalid"])
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .env("TERMNAV_TEST_SSH_LOG", &log)
+            .env("XDG_RUNTIME_DIR", root.join("runtime"))
+            .output()
+            .expect("run the session");
+
+        assert_eq!(output.status.signal(), Some(number), "{output:?}");
+        let log = fs::read_to_string(log).expect("read ssh log");
+        assert!(log.contains("CANCEL"), "the forward is still cancelled");
+        let left = fs::read_dir(root.join("runtime").join("termnav"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.path().extension().is_some_and(|end| end == "sock"))
+                    .count()
+            })
+            .unwrap_or_default();
+        assert_eq!(left, 0, "no relay socket stays");
+    }
+}
+
+#[test]
 fn noninteractive_ssh_is_exactly_one_plain_invocation() {
     let (root, _binary, log, _cleanup) = fixture();
     fs::create_dir(root.join("runtime")).expect("create XDG runtime root");
