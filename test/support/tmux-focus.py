@@ -953,8 +953,9 @@ class NestedFocusTest(unittest.TestCase):
             "--client-tty #{q:client_tty}"
         )
 
-        def notification(hook: str, run: str) -> str:
-            return f"set-hook -g {hook}[110] {{ if-shell -F '{guard}' \"run-shell -b '{run}'\" }}\n"
+        def notification(hook: str, run: str, index: int = 110, when: str = guard) -> str:
+            action = f"if-shell -F '{when}' \"run-shell -b '{run}'\""
+            return f"set-hook -g {hook}[{index}] {{ {action} }}\n"
 
         self.config = self.root / "tmux.conf"
         self.config.write_text(
@@ -968,6 +969,12 @@ class NestedFocusTest(unittest.TestCase):
             + notification("client-detached", stop_command)
             + f"set-hook -g after-select-pane[110] {{ run-shell -b '{sync_command}' }}\n"
             + f"set-hook -g after-select-window[110] {{ run-shell -b '{sync_command}' }}\n"
+            + notification(
+                "client-session-changed",
+                command,
+                index=109,
+                when=f"#{{&&:{guard},#{{==:#{{client_last_session}},}}}}",
+            )
             + notification("client-session-changed", client_sync_command),
             encoding="utf-8",
         )
@@ -1134,7 +1141,9 @@ class NestedFocusTest(unittest.TestCase):
         watchers = self.helper_process_details("watch", inner)
         return f"{self.focus_snapshot(inner, outer)} | inner watchers={watchers}"
 
-    def focused_nested_pair(self, name: str) -> tuple[pathlib.Path, pathlib.Path, str]:
+    def focused_nested_pair(
+        self, name: str, *, create: bool = False
+    ) -> tuple[pathlib.Path, pathlib.Path, str]:
         """Attach a nested client from an outer pane that is already focused.
 
         Starting the nested client in a clientless outer server races the PTY
@@ -1142,7 +1151,8 @@ class NestedFocusTest(unittest.TestCase):
         unfocused outer pane answers with a focus-out, which stops the
         publisher until the outer client next reports focus. Launching the
         nested client only after the outer client is focused mirrors normal
-        use and makes the initial focus report deterministic.
+        use and makes the initial focus report deterministic. With ``create``
+        the nested client starts a session of its own.
         """
         inner = self.new_server(f"{name}-inner", "sleep 30")
         outer = self.new_server(f"{name}-outer", "sleep 30")
@@ -1163,7 +1173,8 @@ class NestedFocusTest(unittest.TestCase):
             "-k",
             "-t",
             nested_pane,
-            f"env TERM=tmux-256color tmux -S {shlex.quote(str(inner))} attach-session -t focus",
+            f"env TERM=tmux-256color tmux -S {shlex.quote(str(inner))} "
+            + ("new-session 'sleep 30'" if create else "attach-session -t focus"),
         )
         return inner, outer, nested_pane
 
@@ -1334,6 +1345,15 @@ class NestedFocusTest(unittest.TestCase):
                 and self.pane_active_style(inner, inner_active) == ""
             ),
             "nested leaf restoring when its client regains focus",
+        )
+
+    def test_a_client_that_creates_its_session_claims_its_parent_pane(self) -> None:
+        inner, outer, nested_pane = self.focused_nested_pair("created", create=True)
+
+        wait_until(
+            lambda: bool(self.pane_claim(outer, nested_pane)),
+            "claim by a client that created its session",
+            observed=lambda: self.publisher_state(inner, outer),
         )
 
     def test_direct_client_focus_changes_repaint_its_active_leaf(self) -> None:

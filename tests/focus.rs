@@ -277,3 +277,81 @@ fn stop_never_signals_a_process_that_reused_the_watchers_pid() {
         "an unrelated process was stopped"
     );
 }
+
+#[test]
+fn focus_that_returns_during_the_release_is_published_again() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let root = common::socket_root();
+    let bin = common::temporary_root("focus-return");
+    fs::create_dir(&bin).unwrap();
+    let relay = root.join("relay.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&relay).unwrap();
+    // The client of the inner server, whose environment names its parent.
+    let mut client = common::environment_fixture()
+        .env("TERMNAV_PARENT_RELAY", &relay)
+        .spawn()
+        .unwrap();
+    let state = root.join("clients");
+    let pid = client.id();
+    let show = move |flags: &str| {
+        // Replaced as a whole, because the watcher can read it at any time.
+        let next = state.with_extension("next");
+        fs::write(&next, format!("{pid} /dev/pts/4 attached{flags}\n")).unwrap();
+        fs::rename(&next, &state).unwrap();
+    };
+    show(",focused");
+    common::write_executable(
+        &bin.join("tmux"),
+        &format!(
+            "#!{}\ncase \" $* \" in *client_flags*) read -r line <'{}'; echo \"$line\";; esac\n",
+            common::fixture_shell(),
+            root.join("clients").display()
+        ),
+    );
+    let parent = std::thread::spawn(move || {
+        let mut states = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            if line.is_empty() {
+                break;
+            }
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let asked = request["state"].as_str().unwrap().to_owned();
+            let releases = states.iter().filter(|state| *state == "release").count();
+            // The focus leaves after a claim and is back before the first
+            // release is answered.
+            let back = asked == "release" && releases == 0;
+            show(if back { ",focused" } else { "" });
+            let result = if asked == "claim" {
+                "claimed"
+            } else {
+                "released"
+            };
+            states.push(asked);
+            writeln!(stream, "{{\"v\":2,\"result\":\"{result}\"}}").unwrap();
+        }
+        states
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_termnav"))
+        .args(["tmux", "focus", "watch", "--tmux-socket", "/tmp/s"])
+        .args(["--client-pid", &pid.to_string()])
+        .args(["--client-tty", "/dev/pts/4"])
+        .env_clear()
+        .env("PATH", fixture_path(&bin))
+        .env("HOME", &root)
+        .env("XDG_RUNTIME_DIR", &root)
+        .output()
+        .unwrap();
+    // An empty request ends the parent.
+    drop(std::os::unix::net::UnixStream::connect(&relay).unwrap());
+    let states = parent.join().unwrap();
+    let _ = client.kill();
+    let _ = client.wait();
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&bin);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(states, ["claim", "release", "claim", "release"]);
+}

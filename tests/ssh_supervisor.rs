@@ -99,14 +99,12 @@ fn an_interrupted_session_ends_like_ssh_itself() {
         assert_eq!(output.status.signal(), Some(number), "{output:?}");
         let log = fs::read_to_string(log).expect("read ssh log");
         assert!(log.contains("CANCEL"), "the forward is still cancelled");
-        let left = fs::read_dir(root.join("runtime").join("termnav"))
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| entry.path().extension().is_some_and(|end| end == "sock"))
-                    .count()
-            })
-            .unwrap_or_default();
+        let owned = format!("termnav-{}", unsafe { libc::getuid() });
+        let left = fs::read_dir(root.join("runtime").join(owned))
+            .expect("the session had its relay here")
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|end| end == "sock"))
+            .count();
         assert_eq!(left, 0, "no relay socket stays");
     }
 }
