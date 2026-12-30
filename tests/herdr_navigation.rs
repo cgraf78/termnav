@@ -356,7 +356,10 @@ fn a_registered_socket_of_another_process_is_not_asked() {
     let _ = child.kill();
     let _ = child.wait();
     code(&output, 1);
-    let (mut stream, _) = editor.accept().unwrap();
+    // Termnav has ended, so its connection waits here, or there was none.
+    editor.set_nonblocking(true).unwrap();
+    let (mut stream, _) = editor.accept().expect("termnav looked at the socket");
+    stream.set_nonblocking(false).unwrap();
     let mut asked = Vec::new();
     std::io::Read::read_to_end(&mut stream, &mut asked).unwrap();
     assert!(asked.is_empty(), "the other process was asked");
