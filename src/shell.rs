@@ -33,7 +33,16 @@ pub fn escape_tmux_format(value: &str) -> String {
 /// the replacement character.
 #[must_use]
 pub fn escape_tmux_message(value: &str) -> String {
-    escape_tmux_format(&printable(value)).replace('%', "%%")
+    tmux_argument(&escape_tmux_format(&printable(value)).replace('%', "%%"))
+}
+
+/// One argument of a tmux command. tmux takes a `;` at its end for the end of
+/// the command.
+#[must_use]
+pub fn tmux_argument(value: &str) -> String {
+    value
+        .strip_suffix(';')
+        .map_or_else(|| value.to_owned(), |start| format!("{start}\\;"))
 }
 
 /// Show every control character as the replacement character.
@@ -63,5 +72,6 @@ mod tests {
     #[test]
     fn tmux_message_shows_a_name_as_it_is() {
         assert_eq!(escape_tmux_message("a #S 100%\tb"), "a ##S 100%%\u{fffd}b");
+        assert_eq!(escape_tmux_message("a;b;"), "a;b\\;");
     }
 }

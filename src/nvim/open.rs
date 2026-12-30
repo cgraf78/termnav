@@ -86,10 +86,13 @@ fn folder(argument: Option<&String>) -> &str {
 /// A name for the opener of another host: one without a folder is sent as
 /// `./name`.
 fn remote_name(input: &str) -> String {
-    let home = ["~/", "$HOME/", "${HOME}/"]
+    let in_home = ["~/", "$HOME/", "${HOME}/"]
         .iter()
         .any(|prefix| input.starts_with(prefix));
-    if home || input == "~" || input.starts_with(['/', '.']) {
+    // A line and a column can follow the name.
+    let name = input.split(':').next().unwrap_or_default();
+    let home = in_home || matches!(name, "~" | "$HOME" | "${HOME}");
+    if home || input.starts_with(['/', '.']) {
         input.to_owned()
     } else {
         format!("./{input}")
@@ -1066,7 +1069,7 @@ fn show_message(message: &str) {
             "-c",
             r#"printf '%s\n\nPress Enter to close.\n' "$1"; IFS= read -r _"#,
             "sh",
-            &shown,
+            &crate::shell::tmux_argument(&shown),
         ]) {
             return;
         }
@@ -1141,6 +1144,10 @@ mod tests {
             ("~/a", "~/a"),
             ("$HOME/a", "$HOME/a"),
             ("${HOME}/a", "${HOME}/a"),
+            ("$HOME", "$HOME"),
+            ("${HOME}:1", "${HOME}:1"),
+            ("~:1:2", "~:1:2"),
+            ("$HOMES", "./$HOMES"),
         ] {
             assert_eq!(remote_name(text), want, "{text:?}");
         }
