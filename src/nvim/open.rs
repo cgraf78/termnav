@@ -73,6 +73,29 @@ pub struct Target {
     pub column: u64,
 }
 
+/// The folder of the caller, or nothing if it is no full path.
+///
+/// Without one, a name is in the folder of the editor.
+fn folder(argument: Option<&String>) -> &str {
+    argument
+        .map(String::as_str)
+        .filter(|path| Path::new(path).is_absolute())
+        .unwrap_or_default()
+}
+
+/// A name for the opener of another host: one without a folder is sent as
+/// `./name`.
+fn remote_name(input: &str) -> String {
+    let home = ["~/", "$HOME/", "${HOME}/"]
+        .iter()
+        .any(|prefix| input.starts_with(prefix));
+    if home || input == "~" || input.starts_with(['/', '.']) {
+        input.to_owned()
+    } else {
+        format!("./{input}")
+    }
+}
+
 /// Open one target using the mode's routing and failure contract.
 pub fn open(mode: Mode, arguments: &[String]) -> io::Result<i32> {
     match mode {
@@ -80,7 +103,7 @@ pub fn open(mode: Mode, arguments: &[String]) -> io::Result<i32> {
             let Some(file) = arguments.first().filter(|value| !value.is_empty()) else {
                 return Ok(1);
             };
-            let cwd = arguments.get(1).map(String::as_str).unwrap_or_default();
+            let cwd = folder(arguments.get(1));
             let target = Target::cli(file);
             let opened = if crate::navigation::hc::in_pane() {
                 open_hc(&target, cwd, "cli")
@@ -93,7 +116,7 @@ pub fn open(mode: Mode, arguments: &[String]) -> io::Result<i32> {
         }
         Mode::Link | Mode::TmuxLink | Mode::File | Mode::TmuxFile => {
             let input = arguments.first().map(String::as_str).unwrap_or_default();
-            let cwd = arguments.get(1).map(String::as_str).unwrap_or_default();
+            let cwd = folder(arguments.get(1));
             let source = arguments.get(2).map(String::as_str).unwrap_or("terminal");
             let context = arguments.get(3).map(String::as_str).unwrap_or_default();
             let route_kind = arguments.get(4).map(String::as_str).unwrap_or_default();
@@ -350,8 +373,8 @@ fn open_link(
     // cannot consume a colon belonging to the filename. Expand home aliases
     // only on the destination, as the legacy remote path already does.
     let remote_target = match kind {
-        LinkKind::File => format!("{input}:1:0"),
-        LinkKind::Location => input.to_owned(),
+        LinkKind::File => format!("{}:1:0", remote_name(input)),
+        LinkKind::Location => remote_name(input),
     };
     if !context.is_empty() {
         match crate::nvim::remote::ssh_open(context, &remote_target) {
@@ -466,7 +489,7 @@ fn scoped_editor_with(
     let mut sockets = owner_records(&scoped.join("owners"), &registry)
         .into_iter()
         .map(|record| record.socket)
-        .filter(|socket| socket.is_absolute() && socket_is_unix(socket))
+        .filter(|socket| socket.is_absolute() && is_own_socket(socket))
         .filter(|socket| seen.insert(socket.clone()))
         .filter_map(|socket| {
             let stream = UnixStream::connect(socket).ok()?;
@@ -895,7 +918,7 @@ fn read_legacy_socket(path: &Path) -> Option<PathBuf> {
 }
 
 fn open_socket(socket: &Path, target: &Target, cwd: &str, source: &str) -> bool {
-    if socket.as_os_str().is_empty() || !socket_is_unix(socket) {
+    if socket.as_os_str().is_empty() || !is_own_socket(socket) {
         return false;
     }
     let expression = format!(
@@ -921,10 +944,13 @@ fn open_socket(socket: &Path, target: &Target, cwd: &str, source: &str) -> bool 
         .is_ok_and(|status| status.success())
 }
 
+/// Whether the path is a socket of this user.
 #[cfg(unix)]
-fn socket_is_unix(path: &Path) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
+fn is_own_socket(path: &Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    fs::metadata(path).is_ok_and(|metadata| {
+        metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::getuid() }
+    })
 }
 
 fn pane_key(pane: &str) -> String {
@@ -1025,10 +1051,8 @@ fn tmux_edit_command(target: &Target, cwd: &str) -> String {
 
 fn show_message(message: &str) {
     if std::env::var_os("TMUX").is_some() {
-        let popup = format!(
-            "printf '%s\\n\\nPress Enter to close.\\n' {}; IFS= read -r _",
-            crate::shell::quote(message)
-        );
+        let shown = crate::shell::printable(message);
+        // The message is an argument of its own.
         if tmux_status(&[
             "display-popup",
             "-E",
@@ -1038,11 +1062,18 @@ fn show_message(message: &str) {
             "7",
             "-T",
             "nvim open",
-            &popup,
+            "sh",
+            "-c",
+            r#"printf '%s\n\nPress Enter to close.\n' "$1"; IFS= read -r _"#,
+            "sh",
+            &shown,
         ]) {
             return;
         }
-        if tmux_status(&["display-message", message]) {
+        if tmux_status(&[
+            "display-message",
+            &crate::shell::escape_tmux_message(&shown),
+        ]) {
             return;
         }
     }
@@ -1074,7 +1105,8 @@ fn vim_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Target, augmented_tool_paths, executable, pane_key_for, resolve_tool, tmux_edit_command,
+        Target, augmented_tool_paths, executable, folder, is_own_socket, pane_key_for, remote_name,
+        resolve_tool, tmux_edit_command,
     };
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -1087,6 +1119,42 @@ mod tests {
             .unwrap_or_default()
             .as_nanos();
         std::env::temp_dir().join(format!("termnav-tool-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn a_folder_is_a_full_path() {
+        for (text, want) in [("/a b", "/a b"), ("a/b", ""), ("x:/a", ""), ("", "")] {
+            assert_eq!(folder(Some(&text.to_owned())), want, "{text:?}");
+        }
+        assert_eq!(folder(None), "");
+    }
+
+    #[test]
+    fn another_host_gets_a_name_that_is_only_a_name() {
+        for (text, want) in [
+            ("a.rs:4", "./a.rs:4"),
+            ("+a", "./+a"),
+            ("x://a", "./x://a"),
+            ("./a", "./a"),
+            ("../a", "../a"),
+            ("/a", "/a"),
+            ("~/a", "~/a"),
+            ("$HOME/a", "$HOME/a"),
+            ("${HOME}/a", "${HOME}/a"),
+        ] {
+            assert_eq!(remote_name(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_editor_listens_on_a_socket_of_the_user() {
+        let path = std::env::temp_dir().join(format!("tn-own-{}", std::process::id()));
+        std::fs::write(&path, "").expect("write a file");
+        assert!(!is_own_socket(&path), "a file is no socket");
+        std::fs::remove_file(&path).expect("remove the file");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("listen");
+        assert!(is_own_socket(&path));
+        std::fs::remove_file(&path).expect("remove the socket");
     }
 
     #[test]

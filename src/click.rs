@@ -786,7 +786,7 @@ fn tell(input: &Input, message: &str) {
         eprintln!("{message}");
         return;
     }
-    let escaped = message.replace('#', "##").replace('%', "%%");
+    let escaped = crate::shell::escape_tmux_message(message);
     let tmux = || tmux_command(&input.tmux_socket);
     let succeeds = |mut command: Command| {
         crate::process::output_timeout(&mut command, Duration::from_secs(2))

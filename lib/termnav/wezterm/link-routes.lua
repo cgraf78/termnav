@@ -149,7 +149,11 @@ function M.new(wezterm, options)
     end
 
     local hostname = wezterm.hostname():lower()
-    return host == hostname or host == hostname .. ".local" or host == hostname .. ".lan"
+    -- As in the native router, the name without its domain is this machine, too.
+    return host == hostname
+      or host == hostname:match("^[^.]*")
+      or host == hostname .. ".local"
+      or host == hostname .. ".lan"
   end
 
   function routes.is_nvim(pane)

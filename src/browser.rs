@@ -349,12 +349,15 @@ fn clicking_client(server: Option<&str>, tty: &str) -> io::Result<Clicked> {
         return Ok(Clicked::Gone);
     }
     let mut command = tmux_command(server);
-    command.args([
-        "list-clients",
-        "-F",
-        "#{client_control_mode}\t#{client_termtype}\t#{client_tty}\t#{client_termname}\t\
-         #{client_pid}",
-    ]);
+    let format = [
+        "#{client_control_mode}",
+        &one_line("client_termtype"),
+        "#{client_tty}",
+        &one_line("client_termname"),
+        "#{client_pid}",
+    ]
+    .join("\t");
+    command.args(["list-clients", "-F", &format]);
     let output = process::output_timeout(&mut command, TMUX_TIMEOUT)?;
     if !output.status.success() {
         return Err(io::Error::other("tmux client query failed"));
@@ -588,6 +591,16 @@ fn tmux_client(server: Option<&str>, target: &str) -> io::Result<(Client, String
     let mut command = tmux_command(server);
     // One tmux invocation answers both questions so the window and client
     // views come from the same server state.
+    let format = [
+        "#{client_control_mode}",
+        "#{client_activity}",
+        "#{window_id}",
+        &one_line("client_termtype"),
+        "#{client_tty}",
+        &one_line("client_termname"),
+        "#{client_pid}",
+    ]
+    .join("\t");
     command.args([
         "display-message",
         "-p",
@@ -599,8 +612,7 @@ fn tmux_client(server: Option<&str>, target: &str) -> io::Result<(Client, String
         "-t",
         target,
         "-F",
-        "#{client_control_mode}\t#{client_activity}\t#{window_id}\t#{client_termtype}\t\
-         #{client_tty}\t#{client_termname}\t#{client_pid}",
+        &format,
     ]);
     let output = process::output_timeout(&mut command, TMUX_TIMEOUT)?;
     if !output.status.success() {
@@ -614,6 +626,12 @@ fn tmux_client(server: Option<&str>, target: &str) -> io::Result<(Client, String
         io::Error::new(io::ErrorKind::NotFound, "no attached tmux client")
     })?;
     Ok((client, pane_tty.to_owned()))
+}
+
+/// A format for one field of a row. It is empty unless the whole value is text
+/// on one line.
+fn one_line(variable: &str) -> String {
+    format!("#{{?#{{m/r:^[^[:cntrl:]]*$,#{{{variable}}}}},#{{{variable}}},}}")
 }
 
 /// A tmux command for `server`, or for the caller's own server (`$TMUX`) when

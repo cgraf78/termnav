@@ -48,6 +48,29 @@ printf '<%s>\n' "$@" >"$TERMNAV_TEST_SSH_LOG"
 }
 
 #[test]
+fn remote_open_takes_only_a_name_on_one_line() {
+    let root = directory("one-line");
+    let started = root.join("started");
+    common::write_executable(
+        &root.join("ssh"),
+        &format!(
+            "#!/bin/sh\n: >'{}'\necho controlpath /tmp/x\n",
+            started.display()
+        ),
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_termnav"))
+        .args(["nvim", "ssh-open", "one-host", "/tmp/two\nlines"])
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .env("TERMNAV_SSH_CONTROL_HOSTS", "one-host")
+        .output()
+        .expect("run remote opener");
+
+    assert_eq!(output.status.code(), Some(12));
+    assert!(!started.exists(), "ssh must not start");
+}
+
+#[test]
 fn vanished_master_cannot_reach_the_configured_proxy_or_authentication() {
     let root = directory("race");
     let wrapper = root.join("ssh");
