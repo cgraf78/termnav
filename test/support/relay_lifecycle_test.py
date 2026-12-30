@@ -857,6 +857,19 @@ printf '%s\\n' "$@" >"$TERMNAV_TEST_SESSION_LOG"
             with self.assertRaises(BlockingIOError):
                 destination.accept()
 
+    def test_a_hung_master_does_not_keep_the_shell(self) -> None:
+        """The cancel request has a time limit of its own."""
+
+        started = time.monotonic()
+
+        def silent(connection: socket.socket) -> None:
+            connection.settimeout(12)
+            while connection.recv(4096):
+                pass
+
+        self.finish_shared_session(silent, "shared.example.invalid")
+        self.assertLess(time.monotonic() - started, 8)
+
     def test_suspending_ssh_suspends_the_wrapper(self) -> None:
         """OpenSSH's `~^Z` stops only itself, but the shell waits for Termnav."""
 

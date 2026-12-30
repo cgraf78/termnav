@@ -322,3 +322,45 @@ fn socket_replaced_during_routing_does_not_receive_mutation() {
         Err(err) => panic!("replacement fixture socket: {err}"),
     }
 }
+
+#[test]
+fn a_registered_socket_of_another_process_is_not_asked() {
+    let fixture = Fixture::new();
+    let editor = UnixListener::bind(fixture.root.join("e")).unwrap();
+    let socket = fixture.root.join("herdr.sock");
+    let raw = [
+        b"herdr".as_slice(),
+        socket.as_os_str().as_encoded_bytes(),
+        b"w1:p2",
+    ]
+    .join(&0);
+    let hex = raw
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let parts = hex
+        .as_bytes()
+        .chunks(120)
+        .map(|part| std::str::from_utf8(part).unwrap());
+    let key = format!("v1-{}", parts.collect::<Vec<_>>().join("/"));
+    let registry = fixture.root.join("nvim-tmux-open/registry");
+    let owners = registry.join("panes").join(key).join("owners");
+    fs::create_dir_all(&owners).unwrap();
+    fs::create_dir_all(registry.join("owners")).unwrap();
+    fs::write(registry.join("owners/me"), "v2\n").unwrap();
+    let record = format!("v2\n{:020}\nme\n{}\n", 1, fixture.root.join("e").display());
+    fs::write(owners.join("me"), record).unwrap();
+    // The foreground editor is a child; this test process owns the socket.
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let (output, _) = fixture.run(fixture.tab_client(), &[info("w1:p2", "nvim", child.id())]);
+    let _ = child.kill();
+    let _ = child.wait();
+    code(&output, 1);
+    // Termnav has ended, so its connection waits here, or there was none.
+    editor.set_nonblocking(true).unwrap();
+    let (mut stream, _) = editor.accept().expect("termnav looked at the socket");
+    stream.set_nonblocking(false).unwrap();
+    let mut asked = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut asked).unwrap();
+    assert!(asked.is_empty(), "the other process was asked");
+}

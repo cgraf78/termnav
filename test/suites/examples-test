@@ -328,6 +328,11 @@ SH
     _assert_contains "examples: $_hook runs only for a named client" \
       "$_tmux_focus_guard" "$_tmux_hook"
   done
+  # A client that creates its session raises no client-attached.
+  for _hook in client-attached client-focus-in client-session-changed; do
+    _assert_contains "examples: $_hook publishes focus" "termnav tmux focus watch" \
+      "$(tmux -S "$_socket" show-hooks -g "$_hook")"
+  done
   _assert_contains "examples: tmux config registers pane focus repair" \
     "after-select-pane" "$_tmux_focus_sync_hook"
   _assert_contains "examples: stale pane dimming is repaired on selection" \

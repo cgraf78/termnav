@@ -571,6 +571,35 @@ pub fn status_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+/// End this process by the signal that ended `status`, if a user sent it.
+///
+/// A shell stops a loop or a list of commands only when its child died of the
+/// interrupt. A wrapper that exits normally instead hides that from the shell,
+/// which then goes on with the next command. Returns for every other status.
+pub fn end_like(status: ExitStatus) {
+    use std::os::unix::process::ExitStatusExt;
+    let Some(signal) = status.signal().filter(|signal| {
+        [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT].contains(signal)
+    }) else {
+        return;
+    };
+    // The child has already left its core file, if any. All calls below change
+    // only this process, which ends with the last of them.
+    unsafe {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &raw const none);
+        libc::signal(signal, libc::SIG_DFL);
+        let mut set = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
+        libc::raise(signal);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::fd::AsRawFd;

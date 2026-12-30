@@ -282,14 +282,21 @@ pub fn watch(
     install_watch_signals();
     let mut claimed = false;
     loop {
-        let focused = client_focused(socket, client_pid, client_tty);
+        let mut focused = client_focused(socket, client_pid, client_tty);
+        if claimed && focused != Some(true) {
+            // The release can take a while over a slow link. A focus-in during
+            // that time finds this watcher in charge and starts no other one,
+            // so look again before leaving.
+            let _ = update_parent(&parent, "release", &token, lease_ms);
+            focused = client_focused(socket, client_pid, client_tty);
+        }
         if WATCH_STOPPING.load(Ordering::SeqCst) && focused == Some(true) {
             // A delayed focus-out may signal the old watcher after a focus-in.
             // The live tmux state is authoritative, so keep the renewed owner.
             WATCH_STOPPING.store(false, Ordering::SeqCst);
         }
-        if WATCH_STOPPING.load(Ordering::SeqCst) || focused != Some(true) {
-            break;
+        if focused != Some(true) {
+            return 0;
         }
         match update_parent(&parent, "claim", &token, lease_ms) {
             Some(true) => claimed = true,
@@ -297,10 +304,6 @@ pub fn watch(
         }
         thread::sleep(Duration::from_millis(interval_ms));
     }
-    if claimed {
-        let _ = update_parent(&parent, "release", &token, lease_ms);
-    }
-    0
 }
 
 /// Stop a stale focus watcher without racing a newer focus-in event.
