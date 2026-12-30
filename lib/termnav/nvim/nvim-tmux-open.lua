@@ -541,7 +541,9 @@ function M.open_now(path, line, col, base_cwd, source)
     vim.api.nvim_set_current_win(win)
   end
 
-  vim.cmd("edit +" .. line .. " " .. vim.fn.fnameescape(path))
+  -- Exactly this path: a name is no pattern.
+  vim.cmd({ cmd = "edit", args = { path }, magic = { file = false, bar = false } })
+  vim.api.nvim_win_set_cursor(0, { math.min(line, vim.api.nvim_buf_line_count(0)), 0 })
   if col > 0 then
     pcall(vim.api.nvim_win_set_cursor, 0, { line, col - 1 })
   end
