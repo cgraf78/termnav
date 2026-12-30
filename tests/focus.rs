@@ -222,3 +222,58 @@ fn focus_state_refuses_a_symlinked_runtime_leaf() {
         "unsafe symlink target must remain untouched"
     );
 }
+
+#[test]
+fn stop_never_signals_a_process_that_reused_the_watchers_pid() {
+    use sha2::{Digest, Sha256};
+    let root = common::socket_root();
+    let bin = common::temporary_root("focus-stop");
+    fs::create_dir(&bin).unwrap();
+    common::write_executable(
+        &bin.join("tmux"),
+        &format!("#!{}\nexit 0\n", common::fixture_shell()),
+    );
+    let mut digest = Sha256::new();
+    digest.update(b"/tmp/s\x00123\x00/dev/pts/4");
+    let name = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let locks = root.join(format!("termnav-{}/focus", unsafe { libc::getuid() }));
+    fs::create_dir_all(&locks).unwrap();
+    let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+    fs::write(
+        locks.join(format!("watch-{}.lock", &name[..24])),
+        format!("{}\n", other.id()),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_termnav"))
+        .args([
+            "tmux",
+            "focus",
+            "stop",
+            "--tmux-socket",
+            "/tmp/s",
+            "--client-pid",
+            "123",
+        ])
+        .args(["--client-tty", "/dev/pts/4"])
+        .env_clear()
+        .env("PATH", fixture_path(&bin))
+        .env("HOME", &root)
+        .env("XDG_RUNTIME_DIR", &root)
+        .output()
+        .unwrap();
+    // Only the first fatal signal shows in the status.
+    other.kill().unwrap();
+    let ended_by = std::os::unix::process::ExitStatusExt::signal(&other.wait().unwrap());
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&bin);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        ended_by,
+        Some(libc::SIGKILL),
+        "an unrelated process was stopped"
+    );
+}

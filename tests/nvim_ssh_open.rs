@@ -41,6 +41,7 @@ printf '<%s>\n' "$@" >"$TERMNAV_TEST_SSH_LOG"
     let log = fs::read_to_string(log).expect("read ssh log");
     assert!(log.contains("</tmp/TermNav-Exact-Master>"));
     assert!(log.contains("<ProxyCommand=/bin/false>"));
+    assert!(log.contains("<ForwardAgent=no>"));
     assert!(log.contains("<CanonicalizeHostname=no>"));
     assert!(log.contains("<KbdInteractiveAuthentication=no>"));
     assert!(!log.contains("<check>"));
