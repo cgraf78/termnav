@@ -36,13 +36,19 @@ pub fn escape_tmux_message(value: &str) -> String {
     tmux_argument(&escape_tmux_format(&printable(value)).replace('%', "%%"))
 }
 
-/// One argument of a tmux command. tmux takes a `;` at its end for the end of
-/// the command.
+/// One argument of a tmux command. It keeps a `;` at its end.
 #[must_use]
 pub fn tmux_argument(value: &str) -> String {
     value
         .strip_suffix(';')
         .map_or_else(|| value.to_owned(), |start| format!("{start}\\;"))
+}
+
+/// A tmux format for one field of a row: the value if it is text on one line
+/// without `|`, else nothing.
+#[must_use]
+pub fn tmux_field(variable: &str) -> String {
+    format!("#{{?#{{m/r:^[^[:cntrl:]|]*$,#{{{variable}}}}},#{{{variable}}},}}")
 }
 
 /// Show every control character as the replacement character.

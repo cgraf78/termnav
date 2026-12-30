@@ -612,7 +612,6 @@ class RelayHarness:
                     "#{client_activity}",
                     "#{client_pid}",
                     "#{client_tty}",
-                    "#{client_termtype}",
                     "#{session_id}",
                     "#{pane_id}",
                     "#{client_flags}",
@@ -627,13 +626,12 @@ class RelayHarness:
         routes = []
         for line in clients.stdout.splitlines():
             fields = line.split("|")
-            if len(fields) != 9:
+            if len(fields) != 8:
                 continue
             (
                 activity,
                 client_pid,
                 tty,
-                _termtype,
                 session,
                 client_pane,
                 _,
@@ -1380,6 +1378,16 @@ class RelayTerminalTest(unittest.TestCase):
 
         payload = terminal.read_until(b"]1337;SetUserVar=TERMNAV_TAB_SELECT=")
         self.assertIn(b"\x1b]1337;SetUserVar=TERMNAV_TAB_SELECT=", payload)
+
+    def test_tab_selection_reaches_a_terminal_with_an_unusual_name(self) -> None:
+        self.harness.xtversion = b"Terminal|1"
+        tmux_socket, _, _, terminal, relay_socket = self.top_level()
+        self.wait_for_termtype(tmux_socket, "Terminal|1")
+        terminal.drain()
+
+        self.harness.send(relay_socket, "tab-select", "next")
+
+        terminal.read_until(b"]1337;SetUserVar=TERMNAV_TAB_SELECT=")
 
     def test_open_url_from_a_pane_reaches_the_outer_terminal(self) -> None:
         self.harness.xtversion = WEZTERM_XTVERSION
