@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::{Action, Backend, Client, Direction, Outcome, Scope, choose_client, reselect_client};
 use crate::process;
 use crate::relay::client::{new_nonce, send};
+use crate::shell::tmux_field;
 use crate::terminal::{self, TmuxMode};
 
 const FIELD_SEPARATOR: char = '|';
@@ -151,17 +152,18 @@ impl SystemBackend {
             pane: String::new(),
             session: None,
         };
-        let format = tmux_format(&[
-            "client_activity",
-            "client_pid",
-            "client_tty",
-            "client_termtype",
-            "session_id",
-            "pane_id",
-            "client_flags",
-            "client_control_mode",
-            "client_created",
-        ]);
+        let format = [
+            tmux_format(&["client_activity", "client_pid", "client_tty"]),
+            tmux_field("client_termtype"),
+            tmux_format(&[
+                "session_id",
+                "pane_id",
+                "client_flags",
+                "client_control_mode",
+                "client_created",
+            ]),
+        ]
+        .join("|");
         let Some(output) = self.tmux(
             &scope,
             &["list-clients".to_owned(), "-F".to_owned(), format],

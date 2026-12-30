@@ -21,6 +21,10 @@ pub fn ssh_open(host: &str, target: &str) -> io::Result<i32> {
     if !allowed_host(host) {
         return Ok(13);
     }
+    // A name goes to another host only if it is on one line.
+    if target.contains(char::is_control) {
+        return Ok(12);
+    }
     let binary = match crate::ssh::real_ssh() {
         Ok(binary) => binary,
         // No process has started yet, so this failure is definitive: it is

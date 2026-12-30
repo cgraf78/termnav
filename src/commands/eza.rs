@@ -159,6 +159,10 @@ fn rewrite_stream(
     }
 }
 
+/// U+0080 to U+009F in UTF-8: this byte and one of the range.
+const CONTROL_LEAD: u8 = 0xc2;
+const CONTROLS: std::ops::RangeInclusive<u8> = 0x80..=0x9f;
+
 struct Rewriter<'a> {
     pattern: &'a [u8],
     replacement: &'a [u8],
@@ -229,10 +233,15 @@ struct Osc8 {
     escape: bool,
     target: Vec<u8>,
     oversized: bool,
+    /// The first byte of a control character may be waiting for its second.
+    lead: bool,
 }
 
 impl Osc8 {
     fn finish(&mut self, output: &mut dyn Write) -> io::Result<()> {
+        if std::mem::take(&mut self.lead) {
+            output.write_all(&[CONTROL_LEAD])?;
+        }
         // EOF may interrupt an OSC sequence. Preserve its bytes rather than
         // swallowing a partial URI; oversized targets are deliberately closed.
         if self.oversized {
@@ -278,6 +287,19 @@ impl Osc8 {
                 }
                 self.escape = byte == 0x1b;
             } else {
+                // Show these control characters as text, too, as `\u{85}`.
+                if std::mem::take(&mut self.lead) {
+                    if CONTROLS.contains(&byte) {
+                        normalized.extend_from_slice(format!("\\u{{{byte:x}}}").as_bytes());
+                        continue;
+                    }
+                    normalized.push(CONTROL_LEAD);
+                }
+                if byte == CONTROL_LEAD {
+                    self.lead = true;
+                    self.prefix = 0;
+                    continue;
+                }
                 normalized.push(byte);
                 if byte == PREFIX[self.prefix] {
                     self.prefix += 1;
@@ -345,11 +367,15 @@ fn eza_uri(bytes: &[u8]) -> Option<Vec<u8>> {
         return Some(original());
     };
     let mut result = format!("file://{}", &rest[..slash]).into_bytes();
-    for byte in path.bytes() {
-        if byte <= 0x20 || matches!(byte, b'%' | b';' | b'#' | b'?' | 0x7f) {
-            result.extend_from_slice(format!("%{byte:02X}").as_bytes());
+    for character in path.chars() {
+        let mut bytes = [0; 4];
+        let bytes = character.encode_utf8(&mut bytes).as_bytes();
+        if character.is_control() || matches!(character, ' ' | '%' | ';' | '#' | '?') {
+            for byte in bytes {
+                result.extend_from_slice(format!("%{byte:02X}").as_bytes());
+            }
         } else {
-            result.push(byte);
+            result.extend_from_slice(bytes);
         }
     }
     Some(result)
@@ -536,6 +562,30 @@ mod tests {
     }
 
     #[test]
+    fn control_characters_of_a_name_are_shown_as_text() {
+        let text = "a\u{85}b\u{a0}c\u{9f}é\u{1b}]8;;\u{7}".as_bytes();
+        // Every place where the text can be split between two reads.
+        for split in 1..text.len() {
+            let mut input = Chunks(vec![text[..split].to_vec(), text[split..].to_vec()]);
+            let mut output = Vec::new();
+            rewrite_stream(&mut input, &mut output, b"file:///", b"file://host/").unwrap();
+            assert_eq!(
+                String::from_utf8(output).unwrap(),
+                "a\\u{85}b\u{a0}c\\u{9f}é\u{1b}]8;;\u{7}",
+                "split at {split}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_incomplete_character_is_preserved_at_eof() {
+        let mut input = Chunks(vec![b"a\xc2".to_vec()]);
+        let mut output = Vec::new();
+        rewrite_stream(&mut input, &mut output, b"file:///", b"file://host/").unwrap();
+        assert_eq!(output, b"a\xc2");
+    }
+
+    #[test]
     fn incomplete_osc8_prefix_is_preserved_at_eof() {
         let mut input = Chunks(vec![b"text\x1b]8;".to_vec()]);
         let mut output = Vec::new();
@@ -610,6 +660,15 @@ mod tests {
         assert_eq!(
             output,
             format!("\x1b]8;;{prefix}界%2520a\x1b\\label\x1b]8;;\x1b\\").into_bytes()
+        );
+    }
+
+    #[test]
+    fn eza_encoded_control_character_stays_encoded() {
+        let (prefix, output) = file_uri_case("a\u{85}b", "a%C2%85b", None);
+        assert_eq!(
+            output,
+            format!("\x1b]8;;{prefix}a%C2%85b\x1b\\label\x1b]8;;\x1b\\").into_bytes()
         );
     }
 

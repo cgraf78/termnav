@@ -501,7 +501,8 @@ local function resolve(path, base_cwd, source)
   end
 
   local current = vim.api.nvim_get_current_win()
-  local base = type(base_cwd) == "string" and base_cwd ~= "" and base_cwd or nil
+  -- The folder counts only as a full path.
+  local base = type(base_cwd) == "string" and absolute(base_cwd) and base_cwd or nil
   local term = M.terminal_cwd(current)
   local from_nvim = source == "nvim"
 

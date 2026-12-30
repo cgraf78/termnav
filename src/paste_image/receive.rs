@@ -522,10 +522,7 @@ impl Tmux<'_> {
     /// for a client that has gone, with status 0, so it never reaches anyone
     /// else.
     fn tell(&self, message: &str) {
-        // display-message expands formats and strftime sequences.
-        let escaped = format!("termnav: {message}")
-            .replace('#', "##")
-            .replace('%', "%%");
+        let escaped = crate::shell::escape_tmux_message(&format!("termnav: {message}"));
         let mut command = self.command();
         command
             .args(["display-message", "-c", self.client_name, "-d", "5000"])
