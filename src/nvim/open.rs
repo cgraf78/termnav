@@ -996,8 +996,11 @@ fn tmux_send(pane: &str, target: &Target, cwd: &str) -> bool {
 }
 
 fn tmux_edit_command(target: &Target, cwd: &str) -> String {
-    let file = if Path::new(&target.file).is_absolute() || cwd.is_empty() {
+    let file = if Path::new(&target.file).is_absolute() {
         target.file.clone()
+    } else if cwd.is_empty() {
+        // A name without a folder is one in the folder of the editor.
+        format!("./{}", target.file)
     } else {
         format!("{}/{file}", cwd.trim_end_matches('/'), file = target.file)
     };
@@ -1250,6 +1253,23 @@ mod tests {
         assert_eq!(
             command,
             r#":exe 'e '.fnameescape("/tmp/project/weird [name]*.md")|call cursor(12,34)"#
+        );
+    }
+
+    #[test]
+    fn socketless_tmux_fallback_without_a_folder_keeps_the_name() {
+        let command = tmux_edit_command(
+            &Target {
+                file: "+plus".to_owned(),
+                line: 1,
+                column: 1,
+            },
+            "",
+        );
+
+        assert_eq!(
+            command,
+            r#":exe 'e '.fnameescape("./+plus")|call cursor(1,1)"#
         );
     }
 

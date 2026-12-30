@@ -259,6 +259,16 @@ assert(routes.open_uri(nil, pane, request.uri) == false, 'URI was not handled')
                 # The file URI keeps its literal suffix even after disappearance.
                 opened((root / "missing:2026").as_uri(), router, root / "missing:2026")
 
+            # Without a folder, a name is one in the folder of the editor.
+            (registry / "current").write_text(socket + "\n")
+            plus = root / "+plus"
+            plus.write_text("plus\n")
+            run([binary, "nvim", "open", "link", plus.name, "", "terminal"])
+            deadline = time.monotonic() + 3
+            while (actual := state()) != ("function", str(plus), 1, 1):
+                assert time.monotonic() < deadline, actual
+                time.sleep(0.01)
+
             # Model an unavailable hostname command while preserving platform
             # wrappers' support programs and loader environment (e.g. Termux).
             # A symlinked nvim wrapper can also misresolve its own installation.
