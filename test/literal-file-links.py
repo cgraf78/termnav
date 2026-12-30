@@ -153,6 +153,19 @@ def main() -> None:
             odd.write_text("odd\n")
             lines = root / "two\nlines"
             lines.write_text("lines\n")
+            # Names that a shell or an editor could take for a command.
+            commands = [
+                root / name
+                for name in (
+                    "a`touch RAN`b",
+                    "$(touch RAN)",
+                    "`=writefile([], 'RAN')`",
+                    "a|call writefile([], 'RAN')",
+                    "a\ncall writefile([], 'RAN')",
+                )
+            ]
+            for path in commands:
+                path.write_text("text\n")
             driver = root / "route.lua"
             driver.write_text("""
 local request = vim.json.decode(vim.env.LINK_REQUEST)
@@ -259,6 +272,8 @@ assert(routes.open_uri(nil, pane, request.uri) == false, 'URI was not handled')
                 # A name is no pattern.
                 opened(odd.as_uri(), router, odd)
                 opened(lines.as_uri(), router, lines)
+                for path in commands:
+                    opened(path.as_uri(), router, path)
                 # The file URI keeps its literal suffix even after disappearance.
                 opened((root / "missing:2026").as_uri(), router, root / "missing:2026")
 
@@ -331,6 +346,10 @@ exec /bin/sh -c "$remote_command"
                 opened(f"file://remote.example{literal}", router, literal)
                 opened(f"file://remote.example{str(literal).replace(':', '%3A')}", router, literal)
                 opened(f"nvim-remote://remote.example{literal}:12:3", router, literal, 12, 3)
+                for path in commands:
+                    if "\n" not in path.name:
+                        uri = path.as_uri().replace("file://", "file://remote.example", 1)
+                        opened(uri, router, path)
 
             # Exact-pane helpers retain their five-argument contract. The final
             # argument is canonical diagnostic syntax understood by old helpers.
@@ -367,6 +386,7 @@ exec "$TEST_TERMNAV" nvim open link "$5" "$TEST_CWD" nvim "$TEST_SOCKET"
                     opened(uri, router, literal)
             else:
                 print("SKIP: actual eza producer (eza unavailable); literal URI cases passed")
+            assert not list(root.rglob("RAN")), "a name was run as a command"
             print(
                 "literal file links: both routers opened exact filenames and diagnostic positions"
             )

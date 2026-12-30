@@ -229,6 +229,7 @@ if _tmux_usable; then
   _stub_bin="$_td/stub-bin"
   _stub_log="$_td/termnav-stub.log"
   _stub_status="$_td/termnav-stub.status"
+  _stub_click="$_td/termnav-stub.click"
   mkdir -p "$_stub_bin"
   : >"$_stub_log"
   echo 3 >"$_stub_status"
@@ -236,6 +237,11 @@ if _tmux_usable; then
 #!/bin/sh
 printf '%s\n' "$*" >>"$TERMNAV_EXAMPLE_STUB_LOG"
 case "$1 $2" in
+  "tmux follow-click")
+    # The record of a click, complete as soon as the file is there.
+    cat >"$TERMNAV_EXAMPLE_STUB_CLICK.new"
+    mv "$TERMNAV_EXAMPLE_STUB_CLICK.new" "$TERMNAV_EXAMPLE_STUB_CLICK"
+    ;;
   "navigate pane-select" | "navigate tab-select")
     exit "$(cat "$TERMNAV_EXAMPLE_STUB_STATUS")"
     ;;
@@ -245,6 +251,7 @@ SH
   chmod +x "$_stub_bin/termnav"
   TERMNAV_EXAMPLE_STUB_LOG="$_stub_log" \
     TERMNAV_EXAMPLE_STUB_STATUS="$_stub_status" \
+    TERMNAV_EXAMPLE_STUB_CLICK="$_stub_click" \
     PATH="$_stub_bin:$PATH" SHELL="$_fixture_shell" \
     tmux -S "$_socket" -f "$TMUX_EXAMPLE" new-session -d -s example
   _assert_exit "examples: tmux config loads" 0 "$?"
@@ -568,6 +575,50 @@ SH
       "0:" "$_tab_press"
     _assert_eq "examples: a declined tab route shows no tmux error" \
       0 "$(tmux -S "$_socket" display-message -p -t "$_left_pane" '#{pane_in_mode}')"
+
+    # A click sends the folder of its pane if its name is text on one line, and
+    # an empty field otherwise. The record always has all its fields.
+    _click_from() {
+      local label=$1 folder=$2 expected=$3
+      # A file system can refuse a name that is no text.
+      if ! mkdir -p "$folder" 2>/dev/null; then
+        echo "  SKIP: $label (no such name here)"
+        return
+      fi
+      rm -f "$_stub_click"
+      : >"$_stub_log"
+      # tmux reads the folder of a new pane as a format. The pane is in it once
+      # its program runs.
+      # shellcheck disable=SC2016 # The program of the pane expands its own argument.
+      tmux -S "$_socket" respawn-pane -k -c "${folder//\#/##}" -t "$_left_pane" \
+        sh -c 'echo "$1"; read -r _' sh "in-$((++_click_count))"
+      for _attempt in $(seq 1 200); do
+        [[ $(tmux -S "$_socket" capture-pane -p -t "$_left_pane") == *"in-$_click_count"* ]] && break
+        sleep 0.02
+      done
+      tmux -S "$_socket" select-pane -t "$_left_pane"
+      _press C-MouseUp1Pane
+      for _attempt in $(seq 1 200); do
+        [[ -e $_stub_click ]] && break
+        sleep 0.02
+      done
+      _assert_eq "examples: $label: the click has all its fields" \
+        11 "$(grep -c '' "$_stub_click")"
+      _assert_eq "examples: $label: the folder of the click" \
+        "$expected" "$(sed -n 5p "$_stub_click")"
+      _assert_eq "examples: $label: only the click runs Termnav" \
+        "tmux follow-click --stdin" "$(grep -v ' focus ' "$_stub_log")"
+    }
+    _click_count=0
+    _folders="$(cd -- "$_td" && pwd -P)/folders"
+    _rest=$'\n__TERMNAV_CLICK__\ntermnav ran\nb'
+    _click_from "an ordinary folder" "$_folders/a b" "$_folders/a b"
+    # shellcheck disable=SC2016 # the name of a folder
+    _click_from "a folder named like a command" \
+      "$_folders/\$(termnav ran) \`termnav ran\` #(termnav ran)" \
+      "$_folders/\$(termnav ran) \`termnav ran\` #(termnav ran)"
+    _click_from "a folder with several lines" "$_folders/a$_rest" ""
+    _click_from "a folder whose name is no text" "$_folders/"$'\xff'"$_rest" ""
 
     # Only the decline status is silenced; a real failure must still surface.
     # No follow-up key here: the error view would take it in emacs mode-keys.
